@@ -17,10 +17,15 @@ html, body, #app { margin: 0; width: 100%; height: 100%; overflow: hidden; backg
 
 /* ---------------- customer patience tags ---------------- */
 #customer-tags { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.cust-tag { pointer-events: auto; cursor: pointer; }
 .cust-tag { position: absolute; left: 0; top: 0; transform-origin: top left; will-change: transform; display: flex; flex-direction: column; align-items: center; gap: 3px; width: max-content; max-width: min(184px, calc(100vw - 12px)); padding: 5px 10px 6px; border-radius: 12px; background: rgba(255, 249, 236, 0.97); border: 2px solid #2a2016; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45); color: #1d170f; }
 .cust-tag::after { content: ''; position: absolute; bottom: -8px; left: 50%; margin-left: -7px; border: 7px solid transparent; border-top-color: #2a2016; border-bottom: 0; }
 .cust-tag .ctag-kicker { font-size: 9px; font-weight: 800; letter-spacing: 0.14em; color: #a04a22; line-height: 1; }
 .cust-tag .ctag-order { font-size: 13px; font-weight: 800; line-height: 1.15; text-align: center; }
+.cust-tag .oi { white-space: nowrap; }
+.cust-tag .oi.done { color: #167a3a; }
+.cust-tag.selected { border-color: #f0a020; box-shadow: 0 0 0 3px rgba(255, 200, 90, 0.55), 0 4px 14px rgba(0, 0, 0, 0.45); }
+.cust-tag.selected::after { border-top-color: #f0a020; }
 .cust-tag .ctag-bar { width: 100%; height: 7px; border-radius: 999px; background: rgba(30, 20, 10, 0.18); overflow: hidden; }
 .cust-tag .fill { display: block; height: 100%; min-width: 5px; border-radius: 999px; background: #3fae5c; transition: width 0.12s linear, background 0.2s; }
 .cust-tag .fill.mid { background: #e0a020; }
@@ -29,7 +34,7 @@ html, body, #app { margin: 0; width: 100%; height: 100%; overflow: hidden; backg
 /* ---------------- HUD ---------------- */
 #hud { position: absolute; inset: 0; pointer-events: none; padding: calc(10px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left)); display: flex; flex-direction: column; justify-content: space-between; }
 .hud-head { position: relative; }
-.hud-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-right: 52px; }
+.hud-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-right: 100px; }
 .pill { display: inline-flex; align-items: center; gap: 5px; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 5px 10px; font-size: 13px; font-weight: 700; color: var(--ink); backdrop-filter: blur(8px); line-height: 1.1; white-space: nowrap; }
 .pill b { font-weight: 800; }
 .pill.day { color: var(--gold); }
@@ -42,10 +47,15 @@ html, body, #app { margin: 0; width: 100%; height: 100%; overflow: hidden; backg
 .hint { width: fit-content; max-width: min(70%, 520px); background: rgba(10, 12, 20, 0.72); border: 1px solid var(--line); border-radius: 14px; padding: 4px 12px; font-size: 12px; line-height: 1.25; color: #ffe9c2; margin: 3px auto 0; text-align: center; backdrop-filter: blur(6px); }
 .pause-btn { position: absolute; top: 0; right: 0; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-size: 17px; line-height: 1; pointer-events: auto; backdrop-filter: blur(8px); }
 .pause-btn:active { background: rgba(255, 190, 100, 0.25); }
+.cam-btn { right: 50px; font-size: 19px; }
+.cam-btn:active { background: rgba(255, 190, 100, 0.25); }
 
 /* bottom cart bar */
 .cart { pointer-events: auto; margin: 0 auto; width: min(720px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 8px 10px; backdrop-filter: blur(10px); display: flex; flex-direction: column; gap: 6px; box-shadow: 0 -6px 22px rgba(0, 0, 0, 0.35); }
 .cart-items { display: flex; flex-wrap: wrap; gap: 6px; min-height: 0; }
+.cart-diff { font-size: 11.5px; font-weight: 700; line-height: 1.25; color: #ffd9a8; padding: 0 2px; }
+.cart-diff.ok { color: #8be28b; }
+.cart-diff.bad { color: #ffc27a; }
 .cart-empty { font-size: 12px; color: var(--muted); }
 .cart-chip { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; border: 1px solid rgba(255, 200, 100, 0.5); background: rgba(255, 180, 80, 0.14); color: var(--ink); font-weight: 700; font-size: 12px; padding: 5px 12px; border-radius: 999px; cursor: pointer; font-family: inherit; }
 .cart-chip::after { content: ' ×'; color: #ff9a8a; font-weight: 800; }

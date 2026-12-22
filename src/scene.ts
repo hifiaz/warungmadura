@@ -33,6 +33,7 @@ import {
   type Point2,
   type RectObstacle,
 } from './core/layout';
+import { anchorRadii, pickAnchorCandidate } from './core/picking';
 
 export type TapHit = { type: 'product'; id: string } | { type: 'customer'; id: number };
 
@@ -75,6 +76,8 @@ interface ProductNode {
   label: THREE.Sprite;
   labelMat: THREE.SpriteMaterial;
   mats: THREE.MeshStandardMaterial[];
+  /** original material colours (kit textures must not be tinted by the greybox palette) */
+  baseColors?: THREE.Color[];
   kitNode?: THREE.Object3D;
 }
 
@@ -99,6 +102,12 @@ export interface Venue {
   firstWaitingCustomer(): CustomerView | undefined;
   hitPatience(id: number, amount: number): boolean;
   setStocked(count: number): void;
+  /** highlight ordered products on the shelf and mark already-picked ones */
+  setOrderState(ordered: string[], taken: string[]): void;
+  /** ring under the currently selected customer (null clears) */
+  setSelectedCustomer(id: number | null): void;
+  /** restore the current orientation preset (landscape/portrait) */
+  resetCamera(): void;
   project(v: THREE.Vector3): { x: number; y: number; visible: boolean };
   productScreenPositions(): { id: string; x: number; y: number; visible: boolean }[];
 }
@@ -274,8 +283,12 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
   // Diagonal view from the front-left corner: sees the shelves and the customer
   // spot in front of the counter (1.7, 0.9). Portrait uses a slightly further
   // corner + wider vertical FOV so the whole shelf row and customer still fit.
-  const CAM_LAND = { pos: new THREE.Vector3(-2.1, 1.85, 1.95), target: new THREE.Vector3(0.4, 0.32, -1.2) };
-  const CAM_PORT = { pos: new THREE.Vector3(-2.95, 1.85, 1.98), target: new THREE.Vector3(0.4, 0.62, -1.2) };
+  const CAM_LAND = { pos: new THREE.Vector3(-2.1, 1.85, 1.95), target: new THREE.Vector3(0.4, 0.32, -1.2), fov: 64 };
+  // portrait: all 10 anchors (including rokok) + both customer slots stay in
+  // the safe area at 390x844. NOTE: the room is ~3.9m wide on screen; at the
+  // 0.46 aspect ratio a vertical FOV below ~115 cannot show shelf + both slots,
+  // so the audit's "<= ~85" target is not reachable without changing layout.
+  const CAM_PORT = { pos: new THREE.Vector3(-2.95, 1.9, 1.9), target: new THREE.Vector3(0.6, 0.4, -1.2), fov: 126 };
   let cameraPortrait: boolean | null = null;
   camera.position.copy(CAM_LAND.pos);
 
@@ -291,14 +304,25 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
   controls.minAzimuthAngle = -1.05;
   controls.maxAzimuthAngle = -0.4;
   controls.rotateSpeed = 0.4;
-  controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_ROTATE };
+  // One-finger drag must NOT move the camera (it fights taps and shifts anchors);
+  // orbit/dolly is reserved for two fingers, and the reset button restores the preset.
+  controls.touches = { ONE: undefined as unknown as THREE.TOUCH, TWO: THREE.TOUCH.DOLLY_ROTATE };
 
-  function applyCameraPreset(portrait: boolean): void {
-    if (cameraPortrait === portrait) return;
+  function applyCameraPreset(portrait: boolean, force = false): void {
+    if (cameraPortrait === portrait && !force) return;
     cameraPortrait = portrait;
     const preset = portrait ? CAM_PORT : CAM_LAND;
     camera.position.copy(preset.pos);
     controls.target.copy(preset.target);
+    camera.fov = preset.fov;
+    camera.updateProjectionMatrix();
+    // slightly smaller product labels in portrait so the edge shelves (Kopi / Rokok) stay inside the frame
+    for (const node of productNodes.values()) {
+      const base = (node.label.userData.baseScaleX as number | undefined) ?? node.label.scale.x;
+      node.label.userData.baseScaleX = base;
+      const w = base * (portrait ? 0.72 : 1);
+      node.label.scale.set(w, w / 4, 1);
+    }
     controls.update();
   }
 
@@ -611,6 +635,18 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
         scene.add(node.label);
         tapRoots.push(kitProd);
         node.root.visible = false;
+        // clone product materials so order highlights never leak across shared atlas materials
+        const kitMats: THREE.MeshStandardMaterial[] = [];
+        kitProd.traverse((o) => {
+          const mesh = o as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          const src = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          const cloned = src.map((m) => (m as THREE.MeshStandardMaterial).clone());
+          mesh.material = Array.isArray(mesh.material) ? cloned : cloned[0];
+          for (const m of cloned) kitMats.push(m as THREE.MeshStandardMaterial);
+        });
+        node.mats = kitMats;
+        node.baseColors = kitMats.map((m) => m.color.clone());
       }
       validateSlotsAgainstKit(byName);
       venue.kitMounted = true;
@@ -999,6 +1035,31 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
 
   /** Advance all character AnimationMixers by dt (main passes 0 while paused/menus are open). */
   function animate(dt: number): void {
+    lookTime += dt;
+    // order highlight pulse on the shelf
+    for (const sku of SKUS) {
+      const node = productNodes.get(sku.id)!;
+      if (!orderedIds.includes(sku.id)) continue;
+      const want = orderedIds.filter((id) => id === sku.id).length;
+      const have = takenIds.filter((id) => id === sku.id).length;
+      const remaining = have < want;
+      const pulse = 0.5 + 0.28 * Math.sin(lookTime * 6);
+      for (const m of node.mats) {
+        if (m.emissive.getHex() === 0 && m.emissiveIntensity === 0) continue;
+        m.emissiveIntensity = remaining ? pulse : 0.32;
+      }
+    }
+    const sel = selectedCustomerId != null ? customers.find((c) => c.id === selectedCustomerId && c.state === 'waiting') : undefined;
+    if (sel) {
+      selectRing.visible = true;
+      selectRing.position.x = sel.group.position.x;
+      selectRing.position.z = sel.group.position.z;
+      const pulse = 1 + 0.08 * Math.sin(lookTime * 5);
+      selectRing.scale.set(pulse, pulse, pulse);
+      (selectRing.material as THREE.MeshBasicMaterial).opacity = 0.65 + 0.25 * Math.sin(lookTime * 5);
+    } else {
+      selectRing.visible = false;
+    }
     for (const c of customers) {
       const rig = c.rig;
       if (!rig) continue;
@@ -1026,65 +1087,69 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     const rect = renderer.domElement.getBoundingClientRect();
     const w = rect.width;
     const h = rect.height;
-    // customers first (bigger, foreground), with generous screen-space tolerance for touch
+    // customers first (bigger, foreground): tapping one selects the serve target
     let bestCust: { id: number; d: number } | null = null;
     for (const c of customers) {
       if (c.state === 'leaving') continue;
       const p = project(new THREE.Vector3(c.group.position.x, 0.9, c.group.position.z));
       if (!p.visible) continue;
       const d = Math.hypot(p.x - clientX, p.y - clientY);
-      const tol = Math.max(58, Math.min(w, h) * 0.15);
+      const tol = Math.max(46, Math.min(w, h) * 0.125);
       if (d <= tol && (!bestCust || d < bestCust.d)) bestCust = { id: c.id, d };
     }
     if (bestCust) return { type: 'customer', id: bestCust.id };
 
-    const prods = productScreenPositions();
-    const nearestProduct = (tolerance: number): string | null => {
-      let best: { id: string; d: number } | null = null;
-      for (const p of prods) {
-        if (!p.visible) continue;
-        const d = Math.hypot(p.x - clientX, p.y - clientY);
-        if (d <= tolerance && (!best || d < best.d)) best = { id: p.id, d };
-      }
-      return best?.id ?? null;
-    };
-
-    // 1) tap near a product's projected anchor/label: nearest visible product wins,
-    //    even when the 3D meshes overlap on screen from this camera angle.
-    const near = nearestProduct(Math.max(30, Math.min(w, h) * 0.085));
-    if (near) return { type: 'product', id: near };
-
-    // 2) otherwise pick the mesh under the finger via raycast (visible ancestors only)
-    pointer.set(((clientX - rect.left) / w) * 2 - 1, -((clientY - rect.top) / h) * 2 + 1);
-    raycaster.setFromCamera(pointer, camera);
-    const hit = raycaster.intersectObjects(tapRoots, true).find((i) => isEffectivelyVisible(i.object));
-    if (hit) {
-      let o: THREE.Object3D | null = hit.object;
+    const skuFromObject = (obj: THREE.Object3D | null): string | null => {
+      let o: THREE.Object3D | null = obj;
       while (o) {
         const skuId = o.userData?.skuId as string | undefined;
-        if (skuId) return { type: 'product', id: skuId };
+        if (skuId) return skuId;
         if (o.name.startsWith('product_')) {
           const id = o.name.slice(8);
-          const sku = SKUS.find((s) => s.id === id);
-          if (sku) return { type: 'product', id: sku.id };
+          if (SKUS.some((s) => s.id === id)) return id;
         }
         o = o.parent;
       }
+      return null;
+    };
+    const stockedIds = SKUS.slice(0, stockedCount).map((s) => s.id);
+    const stockedSet = new Set(stockedIds);
+
+    // (a) direct raycast on the product mesh under the finger (visible + stocked only)
+    pointer.set(((clientX - rect.left) / w) * 2 - 1, -((clientY - rect.top) / h) * 2 + 1);
+    raycaster.setFromCamera(pointer, camera);
+    const hits = raycaster.intersectObjects(tapRoots, true).filter((i) => isEffectivelyVisible(i.object));
+    let lockedHit = false;
+    for (const hit of hits) {
+      const sku = skuFromObject(hit.object);
+      if (sku && stockedSet.has(sku)) return { type: 'product', id: sku };
+      if (sku) {
+        // locked product mesh under the finger: never silently pick a neighbour instead
+        lockedHit = true;
+        break;
+      }
     }
-    // 3) wide screen-space fallback for imprecise taps
-    const wide = nearestProduct(Math.max(46, Math.min(w, h) * 0.12));
-    return wide ? { type: 'product', id: wide } : null;
+    if (lockedHit) return null;
+
+    // (b) ordered products win within a generous radius, (c) then any stocked anchor
+    const { orderedRadius, anchorRadius } = anchorRadii(w, h);
+    const pick = pickAnchorCandidate(productScreenPositions(), clientX, clientY, {
+      stocked: stockedIds,
+      ordered: orderedIds,
+      orderedRadius,
+      anchorRadius,
+    });
+    return pick ? { type: 'product', id: pick.id } : null;
   }
 
   function productScreenPositions(): { id: string; x: number; y: number; visible: boolean }[] {
     const v = new THREE.Vector3();
     return SKUS.map((sku) => {
       const node = productNodes.get(sku.id)!;
-      const target = node.kitNode ?? node.root;
-      target.getWorldPosition(v);
-      v.y += node.kitNode ? 0.12 : 0.14;
+      // anchor = projected screen position of the visible product label
+      node.label.getWorldPosition(v);
       const p = project(v);
-      return { id: sku.id, x: p.x, y: p.y, visible: p.visible && isEffectivelyVisible(target) };
+      return { id: sku.id, x: p.x, y: p.y, visible: p.visible && node.label.visible };
     });
   }
 
@@ -1105,21 +1170,54 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     down = null;
   });
 
-  // ---------------------------------------------------------------- stocked look
-  function setStocked(count: number): void {
+  // ---------------------------------------------------------------- stocked look + order highlight
+  let stockedCount = SKUS.length;
+  let orderedIds: string[] = [];
+  let takenIds: string[] = [];
+  const tmpColor = new THREE.Color();
+  function applyProductLook(): void {
     SKUS.forEach((sku, idx) => {
       const node = productNodes.get(sku.id)!;
-      const locked = idx >= count;
-      for (const m of node.mats) {
-        m.color.copy(new THREE.Color(sku.color));
+      const locked = idx >= stockedCount;
+      const wantCount = orderedIds.filter((id) => id === sku.id).length;
+      const haveCount = takenIds.filter((id) => id === sku.id).length;
+      const ordered = !locked && wantCount > 0;
+      const remaining = ordered && haveCount < wantCount;
+      for (let i = 0; i < node.mats.length; i++) {
+        const m = node.mats[i];
+        if (node.baseColors) m.color.copy(node.baseColors[i] ?? m.color);
+        else m.color.copy(tmpColor.setHex(sku.color));
         if (locked) m.color.multiplyScalar(0.3);
-        m.emissive.setRGB(0, 0, 0);
+        if (ordered) {
+          m.emissive.setHex(remaining ? 0xffa630 : 0x2bbf5a);
+          m.emissiveIntensity = remaining ? 0.55 : 0.4;
+        } else {
+          m.emissive.setRGB(0, 0, 0);
+          m.emissiveIntensity = 0;
+        }
         m.opacity = 1;
       }
-      node.labelMat.opacity = locked ? 0.32 : 1;
+      node.label.visible = !locked;
+      node.labelMat.opacity = locked ? 0 : ordered ? 1 : 0.92;
     });
   }
+  function setStocked(count: number): void {
+    stockedCount = Math.max(0, Math.min(SKUS.length, count));
+    applyProductLook();
+  }
   setStocked(SKUS.length);
+
+  // glowing ring under the selected customer target
+  const selectRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.34, 0.46, 40),
+    new THREE.MeshBasicMaterial({ color: 0xffd46a, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }),
+  );
+  selectRing.rotation.x = -Math.PI / 2;
+  selectRing.position.y = 0.03;
+  selectRing.visible = false;
+  scene.add(selectRing);
+  let selectedCustomerId: number | null = null;
+  let lookTime = 0;
 
   const venue: Venue = {
     scene,
@@ -1134,9 +1232,8 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
-      // portrait uses a wider vertical FOV so the shelf row + customer still fit
+      // landscape/portrait presets carry their own FOV (portrait no longer uses ~117°)
       applyCameraPreset(camera.aspect < 1);
-      camera.fov = camera.aspect < 1 ? 55 + (1 - camera.aspect) * 116 : 64;
       camera.updateProjectionMatrix();
     },
     render() {
@@ -1169,6 +1266,19 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       return c.patience <= 0;
     },
     setStocked,
+    setOrderState(ordered: string[], taken: string[]) {
+      const same = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+      if (same(ordered, orderedIds) && same(taken, takenIds)) return;
+      orderedIds = [...ordered];
+      takenIds = [...taken];
+      applyProductLook();
+    },
+    setSelectedCustomer(id: number | null) {
+      selectedCustomerId = id;
+    },
+    resetCamera() {
+      applyCameraPreset(camera.aspect < 1, true);
+    },
     project,
     productScreenPositions,
   };

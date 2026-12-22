@@ -100,3 +100,17 @@ belum lengkap; diarsipkan ke `legacy-2d/`).
 - **Onboarding**: `tutorialSeen` (save v2) dicek saat mulai dari start screen,
   reset, `next-day` (boot summary) dan `restart` (boot gameover) — save legacy
   yang boot langsung ke summary/gameover tetap melihat tutorial sekali.
+
+## Catatan implementasi (alur serving & picking, 23 Des 2026)
+
+- **Picking berlapis** (`src/core/picking.ts`, `src/scene.ts` `pickAt`):
+  1. tap pelanggan (radius diperkecil `max(46, min(w,h)*0.125)`) = **pilih target**, bukan submit;
+  2. raycast langsung ke mesh produk **terlihat + ter-stok** → SKU itu menang (tidak lagi kalah oleh anchor terdekat). Mesh SKU terkunci yang kena tap → `null` (tidak diam-diam memilih tetangga);
+  3. `pickAnchorCandidate`: anchor produk yang **dipesan** target menang dengan radius besar (`orderedRadius = max(34, min*0.10)`), lalu anchor produk ter-stok terdekat (`anchorRadius = max(24, min*0.065)`). SKU terkunci tidak pernah jadi kandidat.
+  - Anchor = proyeksi pusat label produk (`label.getWorldPosition`), jadi sama dengan affordance yang dilihat pemain. Label SKU terkunci disembunyikan (`label.visible=false`) + mesh diredupkan; material produk kit di-clone per SKU agar highlight tidak bocor lewat material atlas bersama.
+- **Kamera** (`src/scene.ts`): `controls.touches.ONE = undefined` (satu jari tidak menggeser kamera; orbit dua jari), tombol `⟲` `#h-cam` (≥44px) memanggil `venue.resetCamera()`. Preset landscape tetap FOV 64. Portrait `CAM_PORT` = pos(-2.95,1.9,1.9), target(0.6,0.4,-1.2), FOV 126 (dari 117) + label diskalakan 0.72: semua 10 anchor (termasuk Rokok) + kedua slot pelanggan masuk safe area 390×844. **Batasan:** ruang ~3.9m lebar pada aspect 0.46; FOV ≤85 tidak bisa memuat rak + kedua slot sekaligus tanpa ubah layout, dan plafon masih ~37% (turun dari ~40-45%). Catat sebagai sisa.
+- **Serve forgiving** (`src/core/serve.ts`, `src/main.ts`): `serveDiff(cart, order)` → `missing`/`extra`; teks `Kurang: … · Lebih: …` tampil live di bawah keranjang (`#cart-diff`). Tombol SERAHKAN `disabled` bila belum cocok; mismatch tidak menghapus keranjang dan tidak mengurangi sabar (hanya getar halus + toast; `serveCart` tak dipanggil). `submitTo` menjaga ulang exact-match.
+- **Anti-duplikat**: `addToCart(cart, id, order, 3)` membatasi jumlah per SKU ke `max(1, jumlah di pesanan)`; tap ulang → toast "`<nama>` sudah cukup di keranjang" + getar. Chip di keranjang tetap bisa di-tap untuk mengurangi item.
+- **Order highlight + checklist**: `venue.setOrderState(ordered, taken)` mewarnai emissive produk yang dipesan (pulse oranye; hijau setelah diambil) + `venue.setSelectedCustomer(id)` menampilkan ring di bawah pelanggan target. Tag pesanan menampilkan `•`/`✓` per item sesuai isi keranjang; tag bisa di-tap untuk memilih target (membantu di portrait), dengan border highlight `.cust-tag.selected`.
+- **Test**: `tests/alur.test.ts` (picking helper, spacing, serveDiff, addToCart, takenFrom). Total 9 file / 94 test.
+- **Smoke** `/tmp/warung-alur/smoke.mjs` 844×390 & 390×844: 0 error/warning; drag 1 jari tidak menggerakkan kamera; mid-anchor `teh–air` memilih `air`; anti-dup count 1; mismatch `patienceDrop 0.25s` (decay alami, tanpa penalti 30%), keranjang utuh, SERAHKAN disabled; checklist ✓; serve → pay → walk_out → 3/3 summary → Hari 2.

@@ -48,6 +48,7 @@ import {
   type PauseAction,
 } from './core/pause';
 import { layoutOrderTags } from './core/tags';
+import { addToCart, serveDiff, serveDiffText, takenFrom } from './core/serve';
 
 const app = document.getElementById('app')!;
 app.innerHTML = `
@@ -64,7 +65,8 @@ app.innerHTML = `
           <div class="pill target" id="h-target" aria-label="Pelanggan dilayani"><span class="t-lbl">Pelanggan</span><b id="h-target-val">0/3</b></div>
         </div>
         <button class="btn pause-btn" id="h-pause" type="button" aria-label="Jeda permainan" title="Jeda">⏸</button>
-        <div class="hint" id="hint">Tap barang di rak → tap pelanggan untuk menyerahkan</div>
+        <button class="btn pause-btn cam-btn" id="h-cam" type="button" aria-label="Reset kamera" title="Reset kamera">⟲</button>
+        <div class="hint" id="hint">Tap barang di rak → tap pelanggan → SERAHKAN</div>
       </div>
     </div>
     <div class="cart" id="cart"></div>
@@ -86,6 +88,7 @@ const hTargetVal = document.getElementById('h-target-val') as HTMLElement;
 const hintEl = document.getElementById('hint') as HTMLElement;
 const hudTopEl = document.querySelector('.hud-top') as HTMLElement;
 const pauseBtn = document.getElementById('h-pause') as HTMLButtonElement;
+const camBtn = document.getElementById('h-cam') as HTMLButtonElement;
 
 function safeStorage(): Storage | null {
   try {
@@ -136,6 +139,18 @@ function toast(msg: string, ms = 2200): void {
   toastTimer = window.setTimeout(() => toastEl.classList.remove('show'), ms);
 }
 
+function haptic(pattern: number | number[] = 15): void {
+  try {
+    navigator.vibrate?.(pattern);
+  } catch {
+    /* vibration unsupported */
+  }
+}
+
+function skuName(id: string): string {
+  return skuById(id)?.name ?? id;
+}
+
 const venue = createVenue(canvas, (hit: TapHit | null) => onTap(hit));
 
 function resize(): void {
@@ -176,19 +191,30 @@ function serveSignature(): string {
 
 function renderCart(): void {
   const chips = cart.map((id, i) => {
-    const name = skuById(id)?.name ?? id;
+    const name = skuName(id);
     return `<button type="button" class="cart-chip" data-cart="${i}" aria-label="Hapus ${name}">${name}</button>`;
   }).join('');
   const total = rupiah(cartTotal(cart, state));
   const target = serveTarget();
-  const targetText = target ? target.order.map((id) => skuById(id)?.name ?? id).join(' + ') : '';
+  const targetText = target ? target.order.map(skuName).join(' + ') : '';
+  const diff = target ? serveDiff(cart, target.order) : null;
+  const canServe = !!target && cart.length > 0 && !!diff?.ok;
+  const diffText = target
+    ? diff!.ok
+      ? 'Cocok — siap diserahkan'
+      : serveDiffText(diff!, skuName)
+    : 'Tap pelanggan untuk memilih target';
   lastServeSig = serveSignature();
+  // order highlight + checklist source of truth for the 3D shelf and customer ring
+  venue.setSelectedCustomer(target?.id ?? null);
+  venue.setOrderState(target?.order ?? [], target ? takenFrom(cart, target.order) : []);
   cartEl.innerHTML = `
     <div class="cart-items">${chips || '<span class="cart-empty">Keranjang kosong — tap barang di rak</span>'}</div>
+    <div class="cart-diff ${canServe ? 'ok' : diff && cart.length ? 'bad' : ''}" id="cart-diff">${diffText}</div>
     <div class="cart-foot">
       <span>Total <b>${total}</b></span>
       <button type="button" class="btn ghost" data-cart-act="clear" ${cart.length ? '' : 'disabled'}>Kosongkan</button>
-      <button type="button" class="btn primary serve" data-cart-act="serve" ${cart.length ? '' : 'disabled'} title="${targetText ? 'Untuk pesanan ' + targetText : 'Pilih pelanggan'}"}>SERAHKAN${targetText ? ` → ${targetText}` : ''}</button>
+      <button type="button" class="btn primary serve" data-cart-act="serve" ${canServe ? '' : 'disabled'} title="${targetText ? 'Untuk pesanan ' + targetText : 'Pilih pelanggan'}">SERAHKAN${targetText ? ` → ${targetText}` : ''}</button>
     </div>`;
 }
 
@@ -219,11 +245,22 @@ cartEl.addEventListener('click', (e) => {
   }
 });
 
+function selectTarget(id: number): void {
+  const c = venue.customer(id);
+  if (!c || c.state !== 'waiting' || c.expired) return;
+  serveTargetId = id;
+  lastServeSig = ''; // force cart/diff/highlight refresh
+  renderCart();
+  haptic(12);
+  toast(`Target: ${c.order.map(skuName).join(' + ')} — kumpulkan lalu tap SERAHKAN`, 1500);
+}
+
 // customer patience tags (sabar per pelanggan di HUD)
 interface TagDom { el: HTMLDivElement; orderEl: HTMLElement; fill: HTMLElement; }
 const tagEls = new Map<number, TagDom>();
 const tmpV = new Vector3();
 function updateTags(): void {
+  const target = serveTarget();
   const seen = new Set<number>();
   const anchors: { id: number; anchorX: number; anchorY: number; width: number; height: number }[] = [];
   for (const c of venue.customers) {
@@ -242,8 +279,20 @@ function updateTags(): void {
       };
       tagEls.set(c.id, tag);
     }
-    const orderText = c.order.map((id) => skuById(id)?.name ?? id).join(' + ');
-    if (tag.orderEl.textContent !== orderText) tag.orderEl.textContent = orderText;
+    tag.el.dataset.cust = String(c.id);
+    tag.el.classList.toggle('selected', target?.id === c.id);
+    const left = [...cart];
+    const parts = c.order.map((id) => {
+      const idx = left.indexOf(id);
+      const done = idx >= 0;
+      if (done) left.splice(idx, 1);
+      return `<span class="oi${done ? ' done' : ''}">${done ? '✓' : '•'} ${skuName(id)}</span>`;
+    });
+    const orderHtml = parts.join(' ');
+    if (tag.orderEl.dataset.html !== orderHtml) {
+      tag.orderEl.dataset.html = orderHtml;
+      tag.orderEl.innerHTML = orderHtml;
+    }
     const pct = Math.max(0, Math.min(1, c.patience / c.maxPatience));
     tag.fill.style.width = `${Math.round(pct * 100)}%`;
     tag.fill.classList.toggle('low', pct < 0.3);
@@ -283,6 +332,12 @@ function updateTags(): void {
   const sig = serveSignature();
   if (sig !== lastServeSig) renderCart();
 }
+
+tagsRoot.addEventListener('click', (e) => {
+  const el = (e.target as HTMLElement).closest('[data-cust]') as HTMLElement | null;
+  if (!el || !running || overlayOpen) return;
+  selectTarget(Number(el.dataset.cust));
+});
 
 // ---------------------------------------------------------------- overlay screens
 let lastFocused: HTMLElement | null = null;
@@ -618,6 +673,14 @@ function submitTo(customerId: number): void {
   }
   if (!cart.length) {
     toast('Pilih barang di rak dulu');
+    haptic(20);
+    return;
+  }
+  // Never punish a mismatch here: keep the cart, keep patience, explain the gap.
+  const diff = serveDiff(cart, view.order);
+  if (!diff.ok) {
+    haptic([18, 40, 18]);
+    toast(`Belum cocok — ${serveDiffText(diff, skuName)}`, 2100);
     return;
   }
   const res = serveCart(state, cart, view.order);
@@ -626,17 +689,11 @@ function submitTo(customerId: number): void {
     if (serveTargetId === customerId) serveTargetId = null;
     cart = [];
     renderCart();
+    haptic(25);
     toast(`Lunas! +${rupiah(res.payout)} (termasuk tip ${rupiah(res.tip)})`, 2000);
     persist();
     updateHud();
     checkFlow();
-  } else {
-    cart = [];
-    renderCart();
-    const expired = venue.hitPatience(customerId, patiencePenalty(state));
-    toast('Pesanan tidak cocok — sabar pelanggan turun!', 1900);
-    persist();
-    if (expired) handleTimeout(customerId);
   }
 }
 
@@ -647,20 +704,30 @@ function onTap(hit: TapHit | null): void {
     if (!sku) return;
     if (!stockedSkus(state).some((s) => s.id === hit.id)) {
       toast('Rak belum muat barang ini — beli upgrade "Rak Lebih Luas"', 1900);
+      haptic(20);
       return;
     }
-    if (cart.length >= 3) {
-      toast('Keranjang penuh (maks 3 barang)', 1400);
+    const target = serveTarget();
+    const added = addToCart(cart, hit.id, target?.order ?? null, 3);
+    if (!added.ok) {
+      haptic(22);
+      toast(added.reason === 'enough' ? `${sku.name} sudah cukup di keranjang` : 'Keranjang penuh (maks 3 barang)', 1400);
       return;
     }
-    cart.push(hit.id);
+    cart = added.cart;
     renderCart();
+    haptic(10);
     toast(`+ ${sku.name}`, 900);
   } else {
-    serveTargetId = hit.id; // SERAHKAN now points at the customer that was tapped
-    submitTo(hit.id);
+    // tapping a customer only SELECTS the serve target (never submits directly)
+    selectTarget(hit.id);
   }
 }
+
+camBtn.addEventListener('click', () => {
+  if (!running || overlayOpen) return;
+  venue.resetCamera();
+});
 
 // ---------------------------------------------------------------- boot + loop
 function boot(): void {
