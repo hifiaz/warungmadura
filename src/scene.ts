@@ -4,6 +4,16 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { SKUS, skuById, type Sku } from './core/game';
 import { isEffectivelyVisible, missingKitNodes } from './core/contract';
+import {
+  KIT_PROP_FOOTPRINTS,
+  SLOT_FALLBACKS,
+  SLOT_POSITIONS,
+  entryPath,
+  exitPath,
+  resolveSafeSlot,
+  type Point2,
+  type RectObstacle,
+} from './core/layout';
 
 export type TapHit = { type: 'product'; id: string } | { type: 'customer'; id: number };
 
@@ -65,10 +75,11 @@ const SIDE_SHELF_X = 2.82;
 const SHELF_ROWS = [0.48, 1.03];
 const PRODUCT_X = [-2.52, -1.78, -1.04, -0.28, 0.46];
 const DOOR_X = 2.35;
-/** waiting spots in front of the counter: customer 0 at the contract spot, 1 beside it */
-const SLOT_POS: [number, number][] = [
-  [1.7, 0.9],
-  [0.5, 0.9],
+/** greybox stool positions mirror kit v2 (stool_1..3) */
+const STOOL_POS: [number, number][] = [
+  [0.34, 1.02],
+  [-1.7, 1.32],
+  [-1.15, 1.4],
 ];
 
 function canvasTexture(w: number, h: number, draw: (ctx: CanvasRenderingContext2D) => void): THREE.CanvasTexture {
@@ -428,7 +439,7 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, 0.45, 10), new THREE.MeshStandardMaterial({ color: 0x30343c, roughness: 0.5, metalness: 0.4 }));
     leg.position.y = 0.225;
     g.add(seat, leg);
-    g.position.set(-1.15 + i * 0.5, 0, 1.5);
+    g.position.set(STOOL_POS[i][0], 0, STOOL_POS[i][1]);
     greybox.add(g);
   }
 
@@ -535,6 +546,7 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
         tapRoots.push(kitProd);
         node.root.visible = false;
       }
+      validateSlotsAgainstKit(byName);
       venue.kitMounted = true;
       console.info(`[warung] kit.glb terpasang (${byName.size} node, ${emissiveMats} material emissive)`);
     } catch (err) {
@@ -546,6 +558,35 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
   // ---------------------------------------------------------------- customers
   const customers: CustomerView[] = [];
   const CUSTOMER_COLORS = [0x3f7fd9, 0x9a52c7, 0x2f9e6f, 0xc26a3a, 0xcc4a6a];
+  // active waiting spots (primary layout, shifted defensively if a kit prop overlaps)
+  const activeSlots: Point2[] = SLOT_POSITIONS.map((s) => ({ ...s }));
+
+  function kitPropObstacles(byName: Map<string, THREE.Object3D>): RectObstacle[] {
+    const out: RectObstacle[] = [];
+    for (const base of KIT_PROP_FOOTPRINTS) {
+      const obj = byName.get(base.id);
+      if (!obj) continue;
+      const b = new THREE.Box3().setFromObject(obj);
+      out.push({ id: base.id, minX: b.min.x, maxX: b.max.x, minZ: b.min.z, maxZ: b.max.z });
+    }
+    return out;
+  }
+
+  /** Defensive: if a kit prop bbox overlaps a waiting slot, warn + move to a free fallback spot. */
+  function validateSlotsAgainstKit(byName: Map<string, THREE.Object3D>): void {
+    const obstacles = kitPropObstacles(byName);
+    if (!obstacles.length) return;
+    for (let i = 0; i < activeSlots.length; i++) {
+      const res = resolveSafeSlot(i, obstacles, activeSlots, SLOT_FALLBACKS);
+      if (res.shifted) {
+        const old = activeSlots[i];
+        console.warn(
+          `[warung] slot pelanggan ${i + 1} (${old.x}, ${old.z}) berada di dalam bbox prop kit; digeser ke slot cadangan (${res.slot.x}, ${res.slot.z})`,
+        );
+        activeSlots[i] = { ...res.slot };
+      }
+    }
+  }
 
   function drawBubble(view: CustomerView): void {
     const tex = view.bubble.material.map as THREE.CanvasTexture | null;
@@ -579,8 +620,9 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
 
   function addCustomer(id: number, order: string[], patience: number): CustomerView {
     const slot = customers.filter((c) => c.state !== 'leaving').length % 2;
-    // waiting spots in front of the counter (contract: slot 0 = 1.7, 0, 0.9)
-    const [sx, sz] = SLOT_POS[slot];
+    // waiting spots in front of the counter (contract: slot 0 = 1.7, 0, 0.9; slot 1 clear of stool_1)
+    const sx = activeSlots[slot].x;
+    const sz = activeSlots[slot].z;
     const group = new THREE.Group();
     group.name = `customer_${id}`;
     const color = CUSTOMER_COLORS[id % CUSTOMER_COLORS.length];
@@ -616,7 +658,7 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       group,
       bubble,
       slot,
-      path: [new THREE.Vector3(DOOR_X, 0, 2.55), new THREE.Vector3(DOOR_X, 0, 1.15), new THREE.Vector3(sx, 0, sz)],
+      path: entryPath(slot, activeSlots).map((p) => new THREE.Vector3(p.x, 0, p.z)),
       speed: 1.55,
       expired: false,
       bodyColor: color,
@@ -635,9 +677,9 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     view.bubble.visible = false;
     const from = view.group.position.clone();
     view.path =
-      from.z > 1.18
-        ? [new THREE.Vector3(DOOR_X, 0, 2.55), new THREE.Vector3(DOOR_X, 0, 4.0)]
-        : [new THREE.Vector3(DOOR_X, 0, 1.15), new THREE.Vector3(DOOR_X, 0, 2.55), new THREE.Vector3(DOOR_X, 0, 4.0)];
+      from.z > 1.9
+        ? [new THREE.Vector3(DOOR_X, 0, 4.0)]
+        : exitPath(view.slot, activeSlots).map((p) => new THREE.Vector3(p.x, 0, p.z));
     view.speed = fast ? 2.6 : 1.7;
   }
 
