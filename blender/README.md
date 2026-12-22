@@ -94,3 +94,30 @@ Emissive terpisah: `bulb_glass`, `neon_cyan`, `neon_red`, `cooler_light`, `regis
 - Papan rak menyatu per node rak (belum dipisah per tingkat).
 - Palet 8×8: swatch 128 px di tekstur 1024; cukup aman untuk mipmap karena UV konstan per face.
 - Rebuild penuh (AO + 8 render Cycles 40 spp) ~2 mnt 15 dtk; `-- --no-ao --no-render` ~2 dtk.
+
+## M4 — karakter pelanggan (`customer_m.glb`, `customer_f.glb`)
+MPFB tidak terpasang di Blender 5.3 ini, jadi basis diambil dari aset MakeHuman CC0 yang sudah ada
+(`blender/source/mh_base/mh_m_ea.glb` + `mh_f_ea.glb` dari PADEL 27, plus tekstur skin/eye/brow/shoes).
+
+```
+Blender -b --factory-startup -P blender/scripts/build_customers.py          # restyle + decimate + 4 animasi + export GLB (~2 dtk/karakter)
+Blender -b --factory-startup -P blender/scripts/render_customers.py         # grid pose -> docs/screenshots/warung_customer_<m|f>_<clip>.jpg
+Blender -b --factory-startup -P blender/scripts/render_customer_overview.py # overview dalam warung_kit.blend
+```
+
+- Restyle: KitShirt+KitShorts → 1 material `mh_cloth` (putih + vertex colour `Col`: warna kaos/celana
+  & piping krem), KitSocks & Lashes dihapus, 1 gaya rambut dipertahankan (m: short02, f: ponytail01),
+  material → 6, warna rambut via `baseColorFactor` gelap (patch_glb), brows di-tint coklat.
+- Rig: nama bone/vertex group dipulihkan ke Mixamo (`mixamorig:Hips` … 52 bone; `Spine01→Spine1`,
+  `Spine02→Spine2`, `neck→Neck`). PERHATIAN: rename edit-bone otomatis mengubah nama vertex group,
+  jadi jangan prefix dua kali (lihat `mm()` + pengecekan `old.startswith(PFX)`).
+- Decimate: Human 0.40, KitShirt 0.42, KitShorts 0.45, KitShoes 0.42, Eyes 0.30, Hair 0.48 → m 13.237 tris,
+  f 14.240 tris. Pinggang kaos di-flare +1,6 cm supaya waistband celana tidak tembus setelah decimate.
+- Animasi: keyframe prosedural 30 fps (quaternion delta di frame rest armature: `pose_quats`), 4 aksi
+  `idle` 72f, `walk` 30f, `order` 54f, `pay` 54f; stashed 1 NLA track per klip → export
+  `export_animation_mode="NLA_TRACKS"` → glTF animation bernama `idle/walk/order/pay` (156 channel = 52 bone).
+- Grid pose dirender dari `blender/customer_<m|f>.blend` (proses baru) karena NLA strip yang dibuat
+  in-session belum ter-bind slot action-nya sampai file dibuka ulang.
+- Tinggi: `height_m` = max z mesh Human + 0,022 (sol sepatu) → m 1.77, f 1.66.
+- Belum: tanpa root motion di walk, tanpa animasi carry/leave, tanpa LOD; wajah semi-realistis
+  MakeHuman (bukan fotoreal), kaus kaki masih terlihat (mesh shoes), kaos memakai potongan crew-neck.

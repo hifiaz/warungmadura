@@ -1,0 +1,26 @@
+{
+  "characters": [
+    {
+      "file": "customer_m.glb",
+      "animations": [
+        "idle",
+        "walk",
+        "order",
+        "pay"
+      ],
+      "height_m": 1.77,
+      "forward": "+Z"
+    },
+    {
+      "file": "customer_f.glb",
+      "animations": [
+        "idle",
+        "walk",
+        "order",
+        "pay"
+      ],
+      "height_m": 1.66,
+      "forward": "+Z"
+    }
+  ]
+}
