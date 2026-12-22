@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Warung Madura 24 Jam</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <div id="stage">
+      <canvas id="game" width="960" height="600"></canvas>
+
+      <!-- Menu awal -->
+      <div id="menu" class="overlay">
+        <div class="card menu-card">
+          <div class="badge-24">BUKA 24 JAM</div>
+          <h1>Warung <span>Madura</span></h1>
+          <p class="tagline">Jaga warung tetap ramai: layani pesanan sebelum pelanggan kehabisan sabar.</p>
+          <ul class="howto">
+            <li><b>Klik barang di rak</b> untuk mengambilnya ke tangan.</li>
+            <li><b>Klik pelanggan</b> untuk menyajikan pesanan yang cocok.</li>
+            <li>Pesanan salah = kesabaran turun. Pelanggan kabur = hati berkurang.</li>
+            <li>Tutup hari, lalu belanja <b>upgrade</b> buat hari berikutnya.</li>
+          </ul>
+          <p class="record">Rekor: <b id="menu-record">Hari 1</b></p>
+          <button id="btn-start" class="btn primary">Mulai Jualan</button>
+        </div>
+      </div>
+
+      <!-- Ringkasan hari + toko upgrade -->
+      <div id="daysummary" class="overlay hidden">
+        <div class="card summary-card">
+          <h2 id="summary-title">Hari 1 Selesai!</h2>
+          <div class="stats" id="summary-stats"></div>
+          <h3>Belanja Upgrade</h3>
+          <div class="shop" id="shop-list"></div>
+          <button id="btn-nextday" class="btn primary">Buka Hari 2 →</button>
+        </div>
+      </div>
+
+      <!-- Game over -->
+      <div id="gameover" class="overlay hidden">
+        <div class="card gameover-card">
+          <div class="badge-closed">TUTUP</div>
+          <h2>Warung Tutup…</h2>
+          <p id="gameover-text"></p>
+          <button id="btn-restart" class="btn primary">Main Lagi</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script src="game.js"></script>
+</body>
+</html>

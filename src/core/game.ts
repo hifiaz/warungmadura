@@ -1,0 +1,295 @@
+/**
+ * Warung Madura 3D — pure game rules (no THREE / DOM imports).
+ * Loop: customer arrives with a 1–2 item order → tap items on the shelves → tap
+ * the customer (or SERAHKAN) → correct order pays + tip, wrong/extra costs
+ * patience → patience runs out (or customer flees) costs one heart. After
+ * N customers the day ends with money + upgrade shop; 3 hearts lost = game over.
+ */
+export const SAVE_VERSION = 1;
+export const SAVE_KEY = 'warungmadura3d.save';
+export const MAX_HEARTS = 3;
+export const START_MONEY = 0;
+
+export type SkuShape = 'box' | 'can' | 'bottle' | 'pack';
+
+export interface Sku {
+  id: string;
+  name: string;
+  /** base price in rupiah before the price-label upgrade */
+  price: number;
+  color: number;
+  shape: SkuShape;
+}
+
+/** 10 placeholder SKUs (fictional / generic labels, no real brands). */
+export const SKUS: Sku[] = [
+  { id: 'kopi', name: 'Kopi Sachet', price: 3000, color: 0x7a4a2a, shape: 'pack' },
+  { id: 'teh', name: 'Teh Celup', price: 4000, color: 0x3f7d3a, shape: 'box' },
+  { id: 'air', name: 'Air Mineral', price: 5000, color: 0x9fd8f0, shape: 'bottle' },
+  { id: 'mie', name: 'Mie Instan', price: 3500, color: 0xe0622a, shape: 'pack' },
+  { id: 'snack', name: 'Keripik', price: 6000, color: 0xf0c040, shape: 'pack' },
+  { id: 'roti', name: 'Roti Manis', price: 5000, color: 0xd9a066, shape: 'box' },
+  { id: 'susu', name: 'Susu Kental', price: 8000, color: 0xe8e4d8, shape: 'can' },
+  { id: 'kaleng', name: 'Minuman Kaleng', price: 9000, color: 0xd9363e, shape: 'can' },
+  { id: 'sabun', name: 'Sabun Mandi', price: 7000, color: 0x5ab6e8, shape: 'box' },
+  { id: 'rokok', name: 'Rokok Ketengan', price: 6000, color: 0xd8d2c4, shape: 'pack' },
+];
+
+export function skuById(id: string): Sku | undefined {
+  return SKUS.find((s) => s.id === id);
+}
+
+export type UpgradeId = 'shelf' | 'customers' | 'patience' | 'price';
+
+export interface UpgradeDef {
+  id: UpgradeId;
+  name: string;
+  desc: string;
+  max: number;
+  baseCost: number;
+  step: number;
+}
+
+export const UPGRADES: UpgradeDef[] = [
+  { id: 'shelf', name: 'Rak Lebih Luas', desc: '+2 jenis barang di rak (6 → 10)', max: 2, baseCost: 15000, step: 10000 },
+  { id: 'customers', name: 'Jam Ramai', desc: '+1 pelanggan per hari', max: 3, baseCost: 20000, step: 15000 },
+  { id: 'patience', name: 'Kopi Gratis', desc: 'Pelanggan lebih sabar +6 detik', max: 3, baseCost: 12000, step: 10000 },
+  { id: 'price', name: 'Label Harga', desc: 'Harga jual +10%', max: 3, baseCost: 25000, step: 20000 },
+];
+
+export type Upgrades = Record<UpgradeId, number>;
+
+export interface GameState {
+  version: number;
+  money: number;
+  hearts: number;
+  day: number;
+  /** seconds elapsed this day (drives the HUD clock) */
+  clock: number;
+  servedToday: number;
+  lostToday: number;
+  servedTotal: number;
+  earnedToday: number;
+  bestDay: number;
+  upgrades: Upgrades;
+}
+
+export const BASE_STOCKED = 6;
+export const BASE_CUSTOMERS = 3;
+export const BASE_PATIENCE = 18; // seconds
+export const TIP_BASE = 500;
+export const TIP_LARGE_ORDER = 500;
+
+export function newGame(preservedBestDay = 0): GameState {
+  return {
+    version: SAVE_VERSION,
+    money: START_MONEY,
+    hearts: MAX_HEARTS,
+    day: 1,
+    clock: 0,
+    servedToday: 0,
+    lostToday: 0,
+    servedTotal: 0,
+    earnedToday: 0,
+    bestDay: Math.max(1, Math.floor(preservedBestDay) || 0),
+    upgrades: { shelf: 0, customers: 0, patience: 0, price: 0 },
+  };
+}
+
+// ------------------------------------------------------------------ upgrades
+
+export function upgradeDef(id: UpgradeId): UpgradeDef {
+  return UPGRADES.find((u) => u.id === id)!;
+}
+
+export function upgradeCost(id: UpgradeId, level: number): number {
+  const def = upgradeDef(id);
+  return def.baseCost + def.step * Math.max(0, Math.min(def.max, level));
+}
+
+export type BuyResult = { ok: true; cost: number; level: number } | { ok: false; reason: 'maxed' | 'poor' };
+
+export function buyUpgrade(state: GameState, id: UpgradeId): BuyResult {
+  const def = upgradeDef(id);
+  const level = state.upgrades[id] ?? 0;
+  if (level >= def.max) return { ok: false, reason: 'maxed' };
+  const cost = upgradeCost(id, level);
+  if (state.money < cost) return { ok: false, reason: 'poor' };
+  state.money -= cost;
+  state.upgrades[id] = level + 1;
+  return { ok: true, cost, level: level + 1 };
+}
+
+/** Number of SKU types that are stocked/orderable at the current shelf level. */
+export function stockedSkus(state: GameState): Sku[] {
+  const n = Math.min(SKUS.length, BASE_STOCKED + (state.upgrades.shelf ?? 0) * 2);
+  return SKUS.slice(0, n);
+}
+
+export function customersPerDay(state: GameState): number {
+  return BASE_CUSTOMERS + (state.upgrades.customers ?? 0);
+}
+
+export function patienceMax(state: GameState): number {
+  return BASE_PATIENCE + (state.upgrades.patience ?? 0) * 6;
+}
+
+export function patiencePenalty(state: GameState): number {
+  return Math.max(3, Math.round(patienceMax(state) * 0.3));
+}
+
+export function itemPrice(sku: Sku, state: GameState): number {
+  const mult = 1 + (state.upgrades.price ?? 0) * 0.1;
+  return Math.round(sku.price * mult);
+}
+
+export function cartTotal(cart: string[], state: GameState): number {
+  return cart.reduce((sum, id) => sum + itemPrice(skuById(id) ?? SKUS[0], state), 0);
+}
+
+// ------------------------------------------------------------------ orders
+
+/** Roll a 1–2 item order of distinct SKUs from the stocked range. */
+export function rollOrder(rng: () => number, state: GameState): string[] {
+  const pool = stockedSkus(state).map((s) => s.id);
+  const count = rng() < 0.55 || pool.length < 2 ? 1 : 2;
+  const out: string[] = [];
+  while (out.length < count && pool.length) {
+    const i = Math.min(pool.length - 1, Math.floor(rng() * pool.length));
+    out.push(pool.splice(i, 1)[0]);
+  }
+  return out;
+}
+
+/** True when the cart contains exactly the ordered items (multiset equality). */
+export function sameItems(cart: string[], order: string[]): boolean {
+  if (cart.length !== order.length) return false;
+  const a = [...cart].sort();
+  const b = [...order].sort();
+  return a.every((v, i) => v === b[i]);
+}
+
+export type ServeResult =
+  | { ok: true; base: number; tip: number; payout: number }
+  | { ok: false; reason: 'empty' | 'wrong' };
+
+/** Hand the cart to a customer. Mutates state on success only. */
+export function serveCart(state: GameState, cart: string[], order: string[]): ServeResult {
+  if (!cart.length) return { ok: false, reason: 'empty' };
+  if (!sameItems(cart, order)) return { ok: false, reason: 'wrong' };
+  const base = cartTotal(cart, state);
+  const tip = TIP_BASE + (order.length >= 2 ? TIP_LARGE_ORDER : 0);
+  const payout = base + tip;
+  state.money += payout;
+  state.earnedToday += payout;
+  state.servedToday += 1;
+  state.servedTotal += 1;
+  return { ok: true, base, tip, payout };
+}
+
+/** A customer gave up / ran off: one heart, one lost customer today. */
+export function loseCustomer(state: GameState): void {
+  state.lostToday += 1;
+  state.hearts = Math.max(0, state.hearts - 1);
+}
+
+export function remainingCustomers(state: GameState): number {
+  return Math.max(0, customersPerDay(state) - state.servedToday - state.lostToday);
+}
+
+export function isDayComplete(state: GameState): boolean {
+  return remainingCustomers(state) <= 0;
+}
+
+export function isGameOver(state: GameState): boolean {
+  return state.hearts <= 0;
+}
+
+/** Advance to the next day (reset daily counters, keep money/upgrades/hearts). */
+export function nextDay(state: GameState): void {
+  state.day += 1;
+  state.bestDay = Math.max(state.bestDay, state.day);
+  state.clock = 0;
+  state.servedToday = 0;
+  state.lostToday = 0;
+  state.earnedToday = 0;
+}
+
+export function clockLabel(clockSeconds: number): string {
+  // shift opens at 18:00; one game hour = 60 real seconds
+  const totalMinutes = Math.floor((18 * 60 + Math.max(0, clockSeconds) / 60) % 1440);
+  const hh = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
+  const mm = String(totalMinutes % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function rupiah(n: number): string {
+  const v = Math.round(Number.isFinite(n) ? n : 0);
+  return 'Rp' + v.toLocaleString('id-ID');
+}
+
+// ------------------------------------------------------------------ persistence
+
+function finiteInt(v: unknown, fallback: number, min = 0, max = Number.MAX_SAFE_INTEGER): number {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+/** Repair/upgrade any saved payload into a valid GameState (old or corrupt saves never crash). */
+export function migrateSave(raw: unknown): GameState {
+  const base = newGame();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
+  const r = raw as Record<string, unknown>;
+  const upRaw = r.upgrades && typeof r.upgrades === 'object' ? (r.upgrades as Record<string, unknown>) : {};
+  const upgrades: Upgrades = { shelf: 0, customers: 0, patience: 0, price: 0 };
+  for (const def of UPGRADES) upgrades[def.id] = finiteInt(upRaw[def.id], 0, 0, def.max);
+  const day = finiteInt(r.day, 1, 1);
+  return {
+    version: SAVE_VERSION,
+    money: finiteInt(r.money, 0, 0),
+    hearts: finiteInt(r.hearts, MAX_HEARTS, 0, MAX_HEARTS),
+    day,
+    clock: typeof r.clock === 'number' && Number.isFinite(r.clock) ? Math.max(0, r.clock) : 0,
+    servedToday: finiteInt(r.servedToday, 0, 0),
+    lostToday: finiteInt(r.lostToday, 0, 0),
+    servedTotal: finiteInt(r.servedTotal, 0, 0),
+    earnedToday: finiteInt(r.earnedToday, 0, 0),
+    bestDay: Math.max(day, finiteInt(r.bestDay, 1, 1)),
+    upgrades,
+  };
+}
+
+export interface SaveStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+export function serializeSave(state: GameState): string {
+  return JSON.stringify({ ...state, version: SAVE_VERSION });
+}
+
+export function loadSave(storage: SaveStorage | null | undefined, key = SAVE_KEY): GameState | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) return null;
+    return migrateSave(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+export function writeSave(storage: SaveStorage | null | undefined, state: GameState, key = SAVE_KEY): void {
+  if (!storage) return;
+  try {
+    storage.setItem(key, serializeSave(state));
+  } catch {
+    // quota / private mode: keep playing without persisting
+  }
+}
+
+/** True when the saved state has a partially played run worth showing as "Lanjutkan". */
+export function hasProgress(state: GameState): boolean {
+  return state.day > 1 || state.servedTotal > 0 || state.money > 0 || state.earnedToday > 0 || state.servedToday > 0 || state.lostToday > 0;
+}

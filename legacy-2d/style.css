@@ -1,0 +1,351 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background:
+    radial-gradient(1200px 600px at 50% -10%, #4a2c15 0%, transparent 60%),
+    radial-gradient(900px 500px at 90% 110%, #3a1f0e 0%, transparent 55%),
+    #241308;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: "Trebuchet MS", "Avenir Next", ui-rounded, system-ui, sans-serif;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#app {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+}
+
+#stage {
+  position: relative;
+  width: min(960px, 100%, calc((100vh - 24px) * 1.6));
+  aspect-ratio: 16 / 10;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #1b120b;
+  box-shadow:
+    0 30px 80px rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+/* ---------------------------- Overlay ---------------------------- */
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(8px, 2.5vw, 24px);
+  background: rgba(22, 11, 4, 0.5);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  transition: opacity 0.25s ease;
+}
+
+.overlay.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.card {
+  width: min(560px, 94%);
+  max-height: 94%;
+  overflow-y: auto;
+  background: linear-gradient(180deg, #fff8ec, #f6e6cc);
+  color: #3b2410;
+  border-radius: 20px;
+  padding: clamp(16px, 3vw, 28px);
+  border: 1px solid rgba(120, 70, 20, 0.18);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  text-align: center;
+}
+
+.card::-webkit-scrollbar {
+  width: 8px;
+}
+.card::-webkit-scrollbar-thumb {
+  background: rgba(122, 74, 24, 0.25);
+  border-radius: 4px;
+}
+
+.menu-card h1 {
+  font-size: clamp(30px, 4.6vw, 46px);
+  line-height: 1.05;
+  letter-spacing: 0.5px;
+  color: #7a2e12;
+  margin: 6px 0 4px;
+}
+
+.menu-card h1 span {
+  color: #c62828;
+}
+
+.badge-24 {
+  display: inline-block;
+  background: #c62828;
+  color: #ffe9b8;
+  font-weight: 800;
+  font-size: 11px;
+  letter-spacing: 2px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  transform: rotate(-2deg);
+  box-shadow: 0 3px 0 #7e1212;
+}
+
+.tagline {
+  color: rgba(59, 36, 16, 0.75);
+  font-size: 14px;
+  margin: 6px 0 12px;
+}
+
+.howto {
+  text-align: left;
+  font-size: 13.5px;
+  line-height: 1.5;
+  padding-left: 18px;
+  color: rgba(59, 36, 16, 0.9);
+}
+
+.howto li {
+  margin: 6px 0;
+}
+
+.howto li::marker {
+  color: #c62828;
+}
+
+.record {
+  margin: 14px 0 12px;
+  font-size: 13px;
+  color: rgba(59, 36, 16, 0.65);
+}
+
+.record b {
+  color: #7a2e12;
+}
+
+/* ---------------------------- Buttons ---------------------------- */
+
+.btn {
+  font: inherit;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  border: none;
+  border-radius: 999px;
+  padding: 12px 28px;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease, filter 0.12s;
+}
+
+.btn.primary {
+  background: linear-gradient(180deg, #e04545, #b81f1f);
+  color: #fff;
+  box-shadow: 0 6px 0 #7e1212, 0 12px 24px rgba(180, 30, 30, 0.35);
+}
+
+.btn.primary:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+}
+
+.btn.primary:active {
+  transform: translateY(3px);
+  box-shadow: 0 3px 0 #7e1212;
+}
+
+/* --------------------------- Summary ---------------------------- */
+
+.summary-card h2,
+.gameover-card h2 {
+  color: #7a2e12;
+  font-size: clamp(22px, 3.2vw, 30px);
+  margin-bottom: 4px;
+}
+
+.summary-card h3 {
+  color: #7a2e12;
+  font-size: 15px;
+  text-transform: uppercase;
+  letter-spacing: 1.2px;
+  margin: 16px 0 4px;
+  text-align: left;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 10px;
+  margin: 14px 0 4px;
+}
+
+.stat {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  background: rgba(122, 74, 24, 0.08);
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  color: rgba(59, 36, 16, 0.8);
+}
+
+.stat b {
+  color: #7a2e12;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+/* ---------------------------- Shop ------------------------------ */
+
+.shop {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 18px;
+}
+
+.shop-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: rgba(122, 74, 24, 0.07);
+  border: 1px solid rgba(122, 74, 24, 0.14);
+  border-radius: 14px;
+  padding: 9px 12px;
+  text-align: left;
+}
+
+.shop-item.maxed {
+  opacity: 0.75;
+}
+
+.shop-emoji {
+  font-size: 24px;
+  width: 34px;
+  text-align: center;
+  flex: none;
+}
+
+.shop-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.shop-name {
+  font-weight: 800;
+  font-size: 14.5px;
+}
+
+.shop-name .lvl {
+  color: #a05a1c;
+  font-weight: 700;
+  font-size: 11.5px;
+  background: rgba(160, 90, 28, 0.12);
+  border-radius: 999px;
+  padding: 1px 7px;
+  margin-left: 4px;
+}
+
+.shop-desc {
+  font-size: 12px;
+  color: rgba(59, 36, 16, 0.66);
+  margin-top: 2px;
+}
+
+.shop-buy {
+  flex: none;
+  font: inherit;
+  font-weight: 800;
+  font-size: 12.5px;
+  color: #fff;
+  background: linear-gradient(180deg, #4caf50, #2e7d32);
+  border: none;
+  border-radius: 999px;
+  padding: 8px 12px;
+  cursor: pointer;
+  box-shadow: 0 3px 0 #1b5e20;
+  transition: transform 0.1s ease, filter 0.1s;
+}
+
+.shop-buy:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.shop-buy:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #1b5e20;
+}
+
+.shop-buy:disabled {
+  background: #b9a992;
+  box-shadow: 0 3px 0 #998a74;
+  cursor: not-allowed;
+}
+
+/* --------------------------- Game over --------------------------- */
+
+.gameover-card {
+  width: min(460px, 92%);
+}
+
+.badge-closed {
+  display: inline-block;
+  background: #521818;
+  color: #ffb4b4;
+  font-weight: 800;
+  font-size: 11px;
+  letter-spacing: 3px;
+  padding: 5px 14px;
+  border-radius: 6px;
+  transform: rotate(-2deg);
+  margin-bottom: 8px;
+}
+
+#gameover-text {
+  margin: 10px 0 18px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: rgba(59, 36, 16, 0.8);
+}
+
+#gameover-text b {
+  color: #7a2e12;
+}
+
+@media (max-width: 520px) {
+  .stats {
+    grid-template-columns: 1fr;
+  }
+  .howto {
+    font-size: 12.5px;
+  }
+}
