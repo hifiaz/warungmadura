@@ -5,7 +5,7 @@
  * patience → patience runs out (or customer flees) costs one heart. After
  * N customers the day ends with money + upgrade shop; 3 hearts lost = game over.
  */
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 export const SAVE_KEY = 'warungmadura3d.save';
 export const MAX_HEARTS = 3;
 export const START_MONEY = 0;
@@ -74,6 +74,8 @@ export interface GameState {
   earnedToday: number;
   bestDay: number;
   upgrades: Upgrades;
+  /** first-run tutorial already shown/completed (migrated from older saves as false) */
+  tutorialSeen: boolean;
 }
 
 export const BASE_STOCKED = 6;
@@ -82,7 +84,7 @@ export const BASE_PATIENCE = 18; // seconds
 export const TIP_BASE = 500;
 export const TIP_LARGE_ORDER = 500;
 
-export function newGame(preservedBestDay = 0): GameState {
+export function newGame(preservedBestDay = 0, tutorialSeen = false): GameState {
   return {
     version: SAVE_VERSION,
     money: START_MONEY,
@@ -96,7 +98,13 @@ export function newGame(preservedBestDay = 0): GameState {
     earnedToday: 0,
     bestDay: Math.max(1, Math.floor(preservedBestDay) || 0),
     upgrades: { shelf: 0, customers: 0, patience: 0, price: 0 },
+    tutorialSeen: tutorialSeen === true,
   };
+}
+
+/** Mark the 3-step onboarding as seen (shown once per save). */
+export function markTutorialSeen(state: GameState): void {
+  state.tutorialSeen = true;
 }
 
 // ------------------------------------------------------------------ upgrades
@@ -271,6 +279,8 @@ export function migrateSave(raw: unknown): GameState {
     earnedToday: finiteInt(r.earnedToday, 0, 0),
     bestDay: Math.max(day, finiteInt(r.bestDay, 1, 1)),
     upgrades,
+    // older saves (v0/v1) had no tutorial flag: show the onboarding once
+    tutorialSeen: r.tutorialSeen === true,
   };
 }
 

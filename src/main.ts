@@ -13,6 +13,7 @@ import {
   isGameOver,
   loadSave,
   loseCustomer,
+  markTutorialSeen,
   newGame,
   nextDay,
   patienceMax,
@@ -28,6 +29,22 @@ import {
   type GameState,
   type UpgradeId,
 } from './core/game';
+import {
+  advanceTutorial,
+  shouldShowTutorial,
+  tutorialProgress,
+} from './core/onboarding';
+import {
+  closePause,
+  createPauseState,
+  openPause,
+  pauseActionLabel,
+  resetPauseConfirm,
+  shouldAutoPause,
+  tapPauseAction,
+  type PauseAction,
+} from './core/pause';
+import { layoutOrderTags } from './core/tags';
 
 const app = document.getElementById('app')!;
 app.innerHTML = `
@@ -35,14 +52,17 @@ app.innerHTML = `
   <div id="customer-tags" aria-hidden="true"></div>
   <div id="hud">
     <div>
-      <div class="hud-top">
-        <div class="pill day">Hari <b id="h-day">1</b></div>
-        <div class="pill clock" id="h-clock">18:00</div>
-        <div class="pill money" id="h-money">Rp0</div>
-        <div class="pill hearts" id="h-hearts">❤❤❤</div>
-        <div class="pill target" id="h-target">0/3</div>
+      <div class="hud-head">
+        <div class="hud-top">
+          <div class="pill day">Hari <b id="h-day">1</b></div>
+          <div class="pill clock" id="h-clock">18:00</div>
+          <div class="pill money" id="h-money">Rp0</div>
+          <div class="pill hearts" id="h-hearts">❤❤❤</div>
+          <div class="pill target" id="h-target" aria-label="Pelanggan dilayani"><span class="t-lbl">Pelanggan</span><b id="h-target-val">0/3</b></div>
+        </div>
+        <button class="btn pause-btn" id="h-pause" type="button" aria-label="Jeda permainan" title="Jeda">⏸</button>
+        <div class="hint" id="hint">Tap barang di rak → tap pelanggan untuk menyerahkan</div>
       </div>
-      <div class="hint" id="hint">Tap barang di rak → tap pelanggan untuk menyerahkan</div>
     </div>
     <div class="cart" id="cart"></div>
   </div>
@@ -59,7 +79,10 @@ const hDay = document.getElementById('h-day') as HTMLElement;
 const hClock = document.getElementById('h-clock') as HTMLElement;
 const hMoney = document.getElementById('h-money') as HTMLElement;
 const hHearts = document.getElementById('h-hearts') as HTMLElement;
-const hTarget = document.getElementById('h-target') as HTMLElement;
+const hTargetVal = document.getElementById('h-target-val') as HTMLElement;
+const hintEl = document.getElementById('hint') as HTMLElement;
+const hudTopEl = document.querySelector('.hud-top') as HTMLElement;
+const pauseBtn = document.getElementById('h-pause') as HTMLButtonElement;
 
 function safeStorage(): Storage | null {
   try {
@@ -84,6 +107,10 @@ const rng = mulberry32((Date.now() ^ (state.day * 2654435761)) >>> 0);
 
 let running = false;
 let overlayOpen = true;
+let paused = false;
+const pauseState = createPauseState();
+let pauseConfirmTimer = 0;
+let tutorialStep = 0;
 let cart: string[] = [];
 let remainingSpawns = 0;
 let spawnTimer = 0.5;
@@ -117,13 +144,35 @@ window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => window.setTimeout(resize, 120));
 window.visualViewport?.addEventListener('resize', resize);
 
+// ---------------------------------------------------------------- audio gate
+// Sound is suspended whenever the pause menu is open (the game currently has no
+// music loop; any <audio>/<video> elements and registered AudioContexts obey it).
+const audioContexts: AudioContext[] = [];
+function setAudioPaused(suspended: boolean): void {
+  for (const el of Array.from(document.querySelectorAll<HTMLMediaElement>('audio, video'))) {
+    try {
+      if (suspended) el.pause();
+    } catch {
+      // ignore media errors
+    }
+  }
+  for (const ctx of audioContexts) {
+    try {
+      if (suspended) void ctx.suspend();
+      else if (ctx.state === 'suspended') void ctx.resume();
+    } catch {
+      // ignore audio context errors
+    }
+  }
+}
+
 // ---------------------------------------------------------------- HUD
 function updateHud(): void {
   hDay.textContent = String(state.day);
   hClock.textContent = clockLabel(state.clock);
   hMoney.textContent = rupiah(state.money);
   hHearts.textContent = '❤'.repeat(state.hearts) + '♡'.repeat(Math.max(0, MAX_HEARTS - state.hearts));
-  hTarget.textContent = `${state.servedToday + state.lostToday}/${state.dayCustomers}`;
+  hTargetVal.textContent = `${state.servedToday + state.lostToday}/${state.dayCustomers}`;
 }
 
 /** The customer SERAHKAN will serve: last tapped customer, else the first waiting one. */
@@ -191,6 +240,7 @@ const tagEls = new Map<number, TagDom>();
 const tmpV = new Vector3();
 function updateTags(): void {
   const seen = new Set<number>();
+  const anchors: { id: number; anchorX: number; anchorY: number; width: number; height: number }[] = [];
   for (const c of venue.customers) {
     if (c.state !== 'waiting' || overlayOpen) continue;
     seen.add(c.id);
@@ -209,6 +259,11 @@ function updateTags(): void {
     }
     const orderText = c.order.map((id) => skuById(id)?.name ?? id).join(' + ');
     if (tag.orderEl.textContent !== orderText) tag.orderEl.textContent = orderText;
+    const pct = Math.max(0, Math.min(1, c.patience / c.maxPatience));
+    tag.fill.style.width = `${Math.round(pct * 100)}%`;
+    tag.fill.classList.toggle('low', pct < 0.3);
+    tag.fill.classList.toggle('mid', pct >= 0.3 && pct < 0.6);
+
     tmpV.set(c.group.position.x, venue.camera.aspect < 1 ? 1.9 : 1.6, c.group.position.z);
     const p = venue.project(tmpV);
     if (!p.visible) {
@@ -216,20 +271,28 @@ function updateTags(): void {
       continue;
     }
     tag.el.style.display = 'flex';
-    const half = Math.min(92, window.innerWidth / 2 - 6);
-    const x = Math.max(half, Math.min(window.innerWidth - half, p.x));
-    tag.el.style.left = `${x}px`;
-    tag.el.style.top = `${p.y}px`;
-    tag.el.style.transform = p.y > 104 ? 'translate(-50%, -100%)' : 'translate(-50%, 0)';
-    const pct = Math.max(0, Math.min(1, c.patience / c.maxPatience));
-    tag.fill.style.width = `${Math.round(pct * 100)}%`;
-    tag.fill.classList.toggle('low', pct < 0.3);
-    tag.fill.classList.toggle('mid', pct >= 0.3 && pct < 0.6);
+    anchors.push({ id: c.id, anchorX: p.x, anchorY: p.y, width: tag.el.offsetWidth || 120, height: tag.el.offsetHeight || 40 });
   }
   for (const [id, tag] of [...tagEls]) {
     if (!seen.has(id)) {
       tag.el.remove();
       tagEls.delete(id);
+    }
+  }
+  if (anchors.length) {
+    // queue tags vertically between the HUD (pills + hint) and the cart bar
+    const hudRect = hudTopEl.getBoundingClientRect();
+    const hintRect = hintEl.getBoundingClientRect();
+    const cartRect = cartEl.getBoundingClientRect();
+    const placements = layoutOrderTags(anchors, {
+      width: tagsRoot.clientWidth || window.innerWidth,
+      height: tagsRoot.clientHeight || window.innerHeight,
+      safeTop: Math.max(hudRect.bottom, hintRect.bottom) + 6,
+      safeBottom: cartRect.top - 6,
+    });
+    for (const pl of placements) {
+      const tag = tagEls.get(pl.id);
+      if (tag) tag.el.style.transform = `translate(${pl.x}px, ${pl.y}px) scale(${pl.scale})`;
     }
   }
   const sig = serveSignature();
@@ -246,6 +309,71 @@ function hideOverlay(): void {
   overlayOpen = false;
   overlayEl.classList.remove('show');
   overlayEl.innerHTML = '';
+}
+
+// ---------------------------------------------------------------- pause menu
+function renderPauseCard(): void {
+  const pending = pauseState.pendingConfirm;
+  overlayEl.innerHTML = `<div class="card pause-card">
+    <div class="ov-kicker">JEDA · HARI ${state.day}</div>
+    <h2>Warung tutup sebentar…</h2>
+    <p>Jam ${clockLabel(state.clock)} · ${rupiah(state.money)} · pelanggan ${state.servedToday + state.lostToday}/${state.dayCustomers}</p>
+    <button class="btn primary big" data-pause="resume">▶ RESUME</button>
+    <button class="btn ghost ${pending === 'restart' ? 'confirm' : ''}" data-pause="restart">${pauseActionLabel(pauseState, 'restart')}</button>
+    <button class="btn ghost danger ${pending === 'quit' ? 'confirm' : ''}" data-pause="quit">${pauseActionLabel(pauseState, 'quit')}</button>
+  </div>`;
+}
+
+/** Open the in-match pause menu: freezes the loop/input (overlayOpen) + suspends audio. */
+function openPauseMenu(): void {
+  if (paused || !running || overlayOpen) return;
+  openPause(pauseState);
+  paused = true;
+  overlayOpen = true;
+  overlayEl.classList.add('show');
+  renderPauseCard();
+  setAudioPaused(true);
+}
+
+function closePauseMenu(): void {
+  window.clearTimeout(pauseConfirmTimer);
+  closePause(pauseState);
+  paused = false;
+  hideOverlay();
+  setAudioPaused(false);
+}
+
+function autoPauseIfHidden(): void {
+  if (shouldAutoPause(running, overlayOpen, paused, document.visibilityState === 'hidden')) {
+    openPauseMenu();
+  }
+}
+
+// ---------------------------------------------------------------- tutorial (first run)
+function showTutorialStep(): void {
+  const p = tutorialProgress(tutorialStep);
+  showOverlay(`<div class="card tutorial">
+    <div class="ov-kicker">${p.step.kicker}</div>
+    <div class="tut-dots" aria-hidden="true">${p.dots}</div>
+    <h2>${p.step.title}</h2>
+    <p>${p.step.body}</p>
+    <div class="tut-actions">
+      <button class="btn ghost" data-tut="skip">LEWATI</button>
+      <button class="btn primary" data-tut="next">${p.primaryLabel}</button>
+    </div>
+  </div>`);
+}
+
+function showTutorial(): void {
+  tutorialStep = 0;
+  showTutorialStep();
+}
+
+function finishTutorial(): void {
+  markTutorialSeen(state);
+  persist();
+  hideOverlay();
+  startDay();
 }
 
 function showStart(): void {
@@ -317,6 +445,53 @@ function showGameOver(): void {
 }
 
 overlayEl.addEventListener('click', (e) => {
+  const pauseAct = (e.target as HTMLElement).closest('[data-pause]') as HTMLElement | null;
+  if (pauseAct) {
+    if (!paused) return;
+    const action = pauseAct.dataset.pause as PauseAction;
+    window.clearTimeout(pauseConfirmTimer);
+    const res = tapPauseAction(pauseState, action);
+    if (res === 'confirm') {
+      renderPauseCard();
+      pauseConfirmTimer = window.setTimeout(() => {
+        if (!paused) return;
+        resetPauseConfirm(pauseState);
+        renderPauseCard();
+      }, 2600);
+    } else if (res === 'resume') {
+      closePauseMenu();
+    } else if (res === 'restart') {
+      // new run from Hari 1 (best day + onboarding flag preserved)
+      state = newGame(state.bestDay, true);
+      closePauseMenu();
+      venue.setStocked(stockedSkus(state).length);
+      persist();
+      startDay();
+      toast('Run baru dimulai — Hari 1', 1700);
+    } else if (res === 'quit') {
+      // leave the current day to the start screen (progress is kept)
+      closePauseMenu();
+      running = false;
+      persist();
+      showStart();
+    }
+    return;
+  }
+  const tutAct = (e.target as HTMLElement).closest('[data-tut]') as HTMLElement | null;
+  if (tutAct) {
+    if (tutAct.dataset.tut === 'skip') {
+      finishTutorial();
+    } else if (tutAct.dataset.tut === 'next') {
+      const next = advanceTutorial(tutorialStep);
+      if (next.done) {
+        finishTutorial();
+      } else {
+        tutorialStep = next.step;
+        showTutorialStep();
+      }
+    }
+    return;
+  }
   const up = (e.target as HTMLElement).closest('[data-upgrade]') as HTMLButtonElement | null;
   if (up) {
     const id = up.dataset.upgrade as UpgradeId;
@@ -342,10 +517,14 @@ overlayEl.addEventListener('click', (e) => {
   if (!btn) return;
   const act = btn.dataset.ov;
   if (act === 'start') {
-    hideOverlay();
-    startDay();
+    if (shouldShowTutorial(state)) {
+      showTutorial();
+    } else {
+      hideOverlay();
+      startDay();
+    }
   } else if (act === 'reset') {
-    state = newGame(state.bestDay);
+    state = newGame(state.bestDay, true);
     venue.setStocked(stockedSkus(state).length);
     persist();
     hideOverlay();
@@ -356,7 +535,7 @@ overlayEl.addEventListener('click', (e) => {
     hideOverlay();
     startDay();
   } else if (act === 'restart') {
-    state = newGame(Math.max(state.bestDay, state.day));
+    state = newGame(Math.max(state.bestDay, state.day), true);
     venue.setStocked(stockedSkus(state).length);
     persist();
     hideOverlay();
@@ -515,8 +694,27 @@ function frame(now: number): void {
   requestAnimationFrame(frame);
 }
 
+pauseBtn.addEventListener('click', () => {
+  if (!running || overlayOpen || paused) return;
+  openPauseMenu();
+});
+
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') persist();
+  if (document.visibilityState === 'hidden') {
+    persist();
+    autoPauseIfHidden();
+  }
+});
+// Capacitor App plugin (if installed) also reports background transitions
+interface CapacitorAppLike {
+  addListener?: (event: string, cb: (status: { isActive: boolean }) => void) => unknown;
+}
+const capApp = (window as unknown as { Capacitor?: { Plugins?: { App?: CapacitorAppLike } } }).Capacitor?.Plugins?.App;
+capApp?.addListener?.('appStateChange', (status) => {
+  if (!status?.isActive) {
+    persist();
+    if (shouldAutoPause(running, overlayOpen, paused, true)) openPauseMenu();
+  }
 });
 window.addEventListener('beforeunload', persist);
 
@@ -526,6 +724,8 @@ interface WarungDebug {
   cart: string[];
   running: boolean;
   overlayOpen: boolean;
+  paused: boolean;
+  tutorialStep: number;
   venue: typeof venue;
   productPositions(): { id: string; x: number; y: number; visible: boolean }[];
   customerPos(id: number): { x: number; y: number; visible: boolean } | null;
@@ -536,6 +736,8 @@ if (import.meta.env.DEV) {
     get cart() { return cart; },
     get running() { return running; },
     get overlayOpen() { return overlayOpen; },
+    get paused() { return paused; },
+    get tutorialStep() { return tutorialStep; },
     venue,
     productPositions: () => venue.productScreenPositions(),
     customerPos: (id: number) => {
