@@ -36,6 +36,7 @@ import {
   type RectObstacle,
 } from './core/layout';
 import { anchorRadii, pickAnchorCandidate } from './core/picking';
+import { portraitFov } from './core/camera';
 
 export type TapHit = { type: 'product'; id: string } | { type: 'customer'; id: number };
 
@@ -297,8 +298,6 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
   const PORTRAIT_HIDDEN_NODES = ['wall_front', 'door', 'window_kisi', 'sign_warung'];
   /** portrait layout comes from the CSS @media (orientation: portrait) band, not the canvas aspect */
   let portraitMode = false;
-  const PORTRAIT_ASPECT = 0.771; // 390 / (60dvh of 844)
-  const PORTRAIT_FOV = 74;
   const PORTRAIT_CLIP_Z = 1.98;
   // temporary vectors for path clipping (no per-customer allocation churn)
   const tmpPoint2 = { x: 0, z: 0 };
@@ -344,12 +343,7 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     controls.target.copy(preset.target);
     // narrow (taller than the reference 390x844 band) screens widen the vertical
     // FOV just enough to keep the same horizontal coverage; caps at 95°.
-    if (portrait) {
-      const factor = PORTRAIT_ASPECT / Math.min(PORTRAIT_ASPECT, camera.aspect);
-      camera.fov = Math.min(95, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(PORTRAIT_FOV) / 2) * factor)));
-    } else {
-      camera.fov = preset.fov;
-    }
+    camera.fov = portrait ? portraitFov(undefined, camera.aspect) : preset.fov;
     camera.updateProjectionMatrix();
     // slightly smaller product labels in portrait so the edge shelves (Kopi / Rokok) stay inside the frame
     for (const node of productNodes.values()) {
@@ -1316,6 +1310,9 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       const isPortrait = portrait ?? camera.aspect < 1;
       portraitMode = isPortrait;
       applyCameraPreset(isPortrait);
+      // FOV depends on the band aspect: recompute even when the preset itself
+      // did not change (container resize / dvh change / window resize).
+      camera.fov = isPortrait ? portraitFov(undefined, camera.aspect) : CAM_LAND.fov;
       camera.updateProjectionMatrix();
     },
     render() {

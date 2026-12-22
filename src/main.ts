@@ -213,13 +213,15 @@ function skuName(id: string): string {
 const venue = createVenue(canvas, (hit: TapHit | null) => onTap(hit));
 
 /** Portrait layout is chosen by viewport orientation (matches the CSS @media band). */
+let portraitViewport = window.matchMedia?.('(orientation: portrait)').matches ?? window.innerHeight >= window.innerWidth;
 function isPortraitViewport(): boolean {
-  return window.matchMedia?.('(orientation: portrait)').matches ?? window.innerHeight >= window.innerWidth;
+  return portraitViewport;
 }
 function resize(): void {
+  portraitViewport = window.matchMedia?.('(orientation: portrait)').matches ?? window.innerHeight >= window.innerWidth;
   const w = canvas.clientWidth || window.innerWidth;
   const h = canvas.clientHeight || window.innerHeight;
-  venue.resize(w, h, isPortraitViewport());
+  venue.resize(w, h, portraitViewport);
 }
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => window.setTimeout(resize, 120));
