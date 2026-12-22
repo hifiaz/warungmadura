@@ -44,11 +44,13 @@ def srgb(h):
 
 
 MATS = {}
+MAT_DEF = {}
 
 
 def mat(name, color=None, rough=0.6, metal=0.0, tex=None, rough_tex=None, emit=None, emit_strength=1.0, alpha=1.0, tex_scale=(1, 1)):
     if name in MATS:
         return MATS[name]
+    MAT_DEF[name] = dict(color=color)
     m = bpy.data.materials.new(name)
     m.use_nodes = True
     nt = m.node_tree
@@ -132,6 +134,8 @@ def build_materials():
     mat("snack_pink", "#cc4a6a", rough=0.38)
     mat("coffee_brown", "#5d3a22", rough=0.52)
     mat("sachet_cream", "#e4d6b4", rough=0.55)
+    mat("roti_gold", "#e2b25a", rough=0.45)
+    mat("roti_cream", "#f2e4c2", rough=0.5)
     mat("cardboard", "#a8845a", rough=0.82)
     mat("tape", "#c9b384", rough=0.5)
     mat("rattan", "#a9793f", rough=0.74)
@@ -147,6 +151,179 @@ def build_materials():
     mat("bulb_socket", "#8a6a34", rough=0.35, metal=0.9)
     mat("cord", "#1c1b19", rough=0.7)
     mat("basket_dark", "#6f4d27", rough=0.78)
+
+
+
+# --------------------------------------------------------------------------- material merge (kontrak v2: <=20 mat)
+# 56 material lama digabung per kategori -> 17 material final. Material emissive tetap
+# terpisah (bulb_glass, neon_cyan, neon_red, cooler_light, register_screen + sign_yellow).
+# Kayu/plester/keramik/label tetap bertekstur (UV dunia/atlas apa adanya). Kategori
+# berwarna (plastik, logam, kain, karton) memakai satu tekstur palet 8x8 (palette.png,
+# swatch 128 px); UV tiap face diarahkan ke pusat swatch warnanya.
+PALETTE_CATS = ("plastic", "metal", "fabric", "cardboard")
+KEEP_AS_IS = {"ceiling_eternit", "wood_dark", "label_atlas", "sign_yellow",
+              "neon_red", "neon_cyan", "bulb_glass", "register_screen", "cooler_light"}
+MAT_CATEGORY = {
+    "floor_tile": "ceramic_floor", "wall_paint": "wall_plaster",
+    "shelf_wood": "wood_light", "counter_wood": "wood_light",
+    "cooler_glass": "glass", "label_atlas": "label_atlas", "wood_dark": "wood_dark",
+    "ceiling_eternit": "ceiling_eternit", "sign_yellow": "sign_yellow",
+    "neon_red": "neon_red", "neon_cyan": "neon_cyan", "bulb_glass": "bulb_glass",
+    "register_screen": "register_screen", "cooler_light": "cooler_light",
+    # logam
+    "metal_dark": "metal", "metal_grey": "metal", "can_metal": "metal",
+    "cooler_frame": "metal", "bulb_socket": "metal", "ceiling_frame": "metal",
+    # kain / serat
+    "rattan": "fabric", "basket_dark": "fabric", "broom_straw": "fabric", "tray_pulp": "fabric",
+    # karton
+    "cardboard": "cardboard", "tape": "cardboard",
+    # plastik (default semua warna solid lain)
+    "wall_base": "plastic", "register_dark": "plastic", "register_body": "plastic",
+    "plastic_red": "plastic", "plastic_blue": "plastic", "plastic_green": "plastic",
+    "plastic_orange": "plastic", "plastic_white": "plastic", "plastic_cream": "plastic",
+    "cooler_inner": "plastic", "bottle_blue": "plastic", "bottle_green": "plastic",
+    "bottle_cap_red": "plastic", "bottle_cap_blue": "plastic",
+    "can_red": "plastic", "can_green": "plastic", "can_blue": "plastic",
+    "susu_can": "plastic", "susu_band": "plastic",
+    "mie_red": "plastic", "mie_green": "plastic", "mie_yellow": "plastic",
+    "snack_yellow": "plastic", "snack_orange": "plastic", "snack_pink": "plastic",
+    "coffee_brown": "plastic", "sachet_cream": "plastic",
+    "roti_gold": "plastic", "roti_cream": "plastic",
+    "egg_shell": "plastic", "galon_blue": "plastic", "sign_red": "plastic",
+    "cord": "plastic",
+}
+
+
+def _png_rgb(path, w, h, rows):
+    import struct
+    import zlib
+
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+
+    raw = b"".join(b"\x00" + bytes(r) for r in rows)
+    blob = (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+    with open(path, "wb") as f:
+        f.write(blob)
+
+
+def _build_palette_png(colors, path, grid=8, size=1024):
+    cell = size // grid
+    rows = [bytearray(size * 3) for _ in range(size)]
+    for idx, hx in enumerate(colors):
+        h = hx.lstrip("#")
+        rgb = bytes(int(h[i:i + 2], 16) for i in (0, 2, 4))
+        col, rr = idx % grid, idx // grid
+        x0, y0 = col * cell, rr * cell
+        seg = rgb * cell
+        for y in range(y0, y0 + cell):
+            rows[y][x0 * 3:(x0 + cell) * 3] = seg
+    _png_rgb(path, size, size, rows)
+
+
+def merge_materials():
+    colors = []
+    for old, cat in MAT_CATEGORY.items():
+        if cat in PALETTE_CATS:
+            c = MAT_DEF[old]["color"]
+            assert isinstance(c, str), f"{old} has no hex colour"
+            if c not in colors:
+                colors.append(c)
+    assert len(colors) <= 64, len(colors)
+    pal_path = os.path.join(TEX, "palette.png")
+    _build_palette_png(colors, pal_path)
+    pal_uv = {}
+    for idx, hx in enumerate(colors):
+        pal_uv[hx] = ((idx % 8 + 0.5) / 8.0, 1.0 - (idx // 8 + 0.5) / 8.0)
+    pal_img = bpy.data.images.load(pal_path)
+    pal_img.colorspace_settings.name = "sRGB"
+
+    def new_mat(name, color=None, rough=0.5, metal=0.0, tex=None, rough_tex=None, alpha=1.0, palette=False):
+        m = bpy.data.materials.new(name)
+        m.use_nodes = True
+        nt = m.node_tree
+        bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+        col = srgb(color) if color else (1, 1, 1)
+        bsdf.inputs["Base Color"].default_value = (*col, 1.0)
+        bsdf.inputs["Roughness"].default_value = rough
+        bsdf.inputs["Metallic"].default_value = metal
+        if palette or tex:
+            node = nt.nodes.new("ShaderNodeTexImage")
+            if palette:
+                node.image = pal_img
+            else:
+                node.image = bpy.data.images.load(os.path.join(TEX, tex))
+                node.image.colorspace_settings.name = "sRGB"
+            nt.links.new(node.outputs["Color"], bsdf.inputs["Base Color"])
+        if rough_tex:
+            img = bpy.data.images.load(os.path.join(TEX, rough_tex))
+            img.colorspace_settings.name = "Non-Color"
+            node = nt.nodes.new("ShaderNodeTexImage")
+            node.image = img
+            nt.links.new(node.outputs["Color"], bsdf.inputs["Roughness"])
+        if alpha < 1.0:
+            bsdf.inputs["Alpha"].default_value = alpha
+            for attr, val in (("blend_method", "BLEND"), ("surface_render_method", "BLENDED")):
+                try:
+                    setattr(m, attr, val)
+                except Exception:
+                    pass
+        return m
+
+    old_cat, old_color = {}, {}
+    for m in bpy.data.materials:
+        if m.name in MAT_CATEGORY:
+            old_cat[m] = MAT_CATEGORY[m.name]
+            old_color[m] = MAT_DEF[m.name]["color"]
+    for old_name in ("cardboard",):          # nama lama yang sama dengan material final baru
+        if old_name in bpy.data.materials:
+            bpy.data.materials[old_name].name = old_name + "__legacy"
+
+    finals = {
+        "ceramic_floor": new_mat("ceramic_floor", "#ffffff", rough=0.5, tex="floor_tile_albedo.png", rough_tex="floor_tile_rough.png"),
+        "wall_plaster": new_mat("wall_plaster", "#ffffff", rough=0.86, tex="wall_plaster.jpg"),
+        "wood_light": new_mat("wood_light", "#ffffff", rough=0.55, tex="wood_board.jpg"),
+        "glass": new_mat("glass", "#a9d2de", rough=0.06, alpha=0.16),
+        "plastic": new_mat("plastic", rough=0.45, palette=True),
+        "metal": new_mat("metal", rough=0.38, metal=0.72, palette=True),
+        "fabric": new_mat("fabric", rough=0.86, palette=True),
+        "cardboard": new_mat("cardboard", rough=0.82, palette=True),
+    }
+    for name in KEEP_AS_IS:
+        finals[name] = bpy.data.materials[name]
+
+    for o in [o for o in bpy.context.scene.objects if o.type == "MESH"]:
+        me = o.data
+        old_slots = list(me.materials)
+        used, slot_of, target = [], {}, []
+        uvdata = me.uv_layers.active.data
+        for poly in me.polygons:
+            om = old_slots[poly.material_index]
+            cat = old_cat.get(om)
+            assert cat is not None, f"unmapped material {om.name}"
+            if cat not in slot_of:
+                slot_of[cat] = len(used)
+                used.append(cat)
+            target.append(slot_of[cat])
+            if cat in PALETTE_CATS:
+                u, v = pal_uv[old_color[om]]
+                for li in poly.loop_indices:
+                    uvdata[li].uv = (u, v)
+        me.materials.clear()
+        for c in used:
+            me.materials.append(finals[c])
+        for poly, ti in zip(me.polygons, target):
+            poly.material_index = ti
+        me.update()
+
+    for m in list(bpy.data.materials):
+        if m.users == 0:
+            bpy.data.materials.remove(m)
+    final_names = sorted({m.name for m in bpy.data.materials if m.users > 0})
+    print(f"MERGED materials={len(final_names)} palette_colors={len(colors)} -> {','.join(final_names)}")
 
 
 # --------------------------------------------------------------------------- mesh builder
@@ -471,146 +648,164 @@ def product_row_boxes(b, x0, x1, y, z, count, w, d, h, mats, rot_jitter=0.08, uv
         pack(b, x, y + rng.uniform(-0.008, 0.008), z, w, d, h, m, rng.uniform(-rot_jitter, rot_jitter), ur)
 
 
-def build_products_back():
-    # geometry constants (must match shelf() calls)
+def build_products():
+    """10 SKU kanonik (kontrak v2). Node `product_<sku>` = deret utama (satu rak, baris
+    depan) -> pivot tengah-bawah tepat di papan/meja, gampang di-tap. Penempatan kedua
+    (baris belakang, rak samping kiri, baris belakang counter) masuk node opsional
+    `product_display_<sku>` sesuai kontrak."""
     tops = [0.30, 0.82, 1.34, 1.84]
-    board_t = 0.028
+    bx = [-2.15, -0.90, 0.35]      # pusat shelf_back_1..3
+    rf = 1.712                     # baris depan (dekat tepi papan; tepi depan papan ~1.626)
+    builders = {}
 
-    # ---- shelf_back_1: mie instan, kopi sachet, snack, susu ----
-    cx, cy = -2.15, 1.80
-    b = B("product_mie", bevel=0.0015)
-    for lvl, (mat_a, mat_b, cnt) in enumerate([(mat("mie_red"), mat("mie_green"), 8)]):
-        z = tops[0]
-        for row, yy in enumerate([cy - 0.07, cy + 0.06]):
-            for i in range(cnt):
-                x = cx - 0.46 + i * 0.13
-                m = mat_a if (i + row) % 3 else mat_b
-                pack(b, x, yy, z, 0.12, 0.085, 0.17, m, rng.uniform(-0.12, 0.12))
-    # more mie packs on shelf_back_3 lvl 0
-    cx3, cy3 = 0.35, 1.80
-    for row, yy in enumerate([cy3 - 0.06, cy3 + 0.07]):
-        for i in range(6):
-            x = cx3 - 0.38 + i * 0.13
-            pack(b, x, yy, z, 0.12, 0.085, 0.17, mat("mie_green") if (i + row) % 2 else mat("mie_yellow"), rng.uniform(-0.1, 0.1))
-    b.finish()
+    def pb(sku, display=False, bevel=0.0015):
+        key = ("product_display_" if display else "product_") + sku
+        if key not in builders:
+            builders[key] = B(key, bevel=bevel)
+        return builders[key]
 
-    b = B("product_kopi", bevel=0.0015)
-    z = tops[1]
-    for i in range(7):
-        pack(b, cx - 0.42 + i * 0.13, cy - 0.04, z, 0.11, 0.07, 0.15, mat("coffee_brown") if i % 3 else mat("sachet_cream"), rng.uniform(-0.1, 0.1))
-    # top shelf shelf_back_2: 4 kopi boxes (sparse)
-    for i in range(4):
-        pack(b, -0.9 - 0.33 + i * 0.2, 1.78, tops[3], 0.14, 0.08, 0.18, mat("coffee_brown"), rng.uniform(-0.1, 0.1))
-    b.finish()
+    R = (rf, rf + 0.10)
+    R11 = (rf, rf + 0.105)
+    R12 = (rf, rf + 0.125)
 
-    b = B("product_snack", bevel=0.0015)
-    z = tops[2]
-    cols = [mat("snack_yellow"), mat("snack_orange"), mat("snack_pink")]
-    for i in range(7):
-        pack(b, cx - 0.44 + i * 0.135, cy - 0.02, z, 0.12, 0.07, 0.19, cols[i % 3], rng.uniform(-0.14, 0.14))
-    # shelf_back_3 lvl 1: snacks + egg tray
-    for i in range(4):
-        pack(b, cx3 - 0.4 + i * 0.14, cy3 - 0.02, z, 0.12, 0.07, 0.18, cols[(i + 1) % 3], rng.uniform(-0.12, 0.12))
-    b.finish()
+    # ---------- MIE instan (bungkus tidur 0.12 x 0.085 x 0.17)
+    def mie(b, cx, z, rows):
+        for yy in rows:
+            for i in range(8):
+                m = [mat("mie_red"), mat("mie_green"), mat("mie_red"), mat("mie_yellow")][i % 4]
+                pack(b, cx - 0.455 + i * 0.13, yy + rng.uniform(-0.006, 0.006), z, 0.12, 0.085, 0.17, m, rng.uniform(-0.10, 0.10))
+    mie(pb("mie"), bx[0], tops[0], [rf])
+    mie(pb("mie", True), bx[0], tops[0], R11[1:])
 
-    b = B("product_susu", bevel=0.001)
-    # cans stacked on top shelf shelf_back_1 (lvl 3) and mixed with cans on shelf_back_3 lvl 2
-    zt = tops[3]
-    for r_ in range(2):
-        for i in range(7):
-            x = cx - 0.42 + i * 0.13
-            can(b, x, cy - 0.07 + r_ * 0.14, zt, 0.105, 0.036, mat("susu_can"))
-            b.cyl((x, cy - 0.07 + r_ * 0.14, zt + 0.062), 0.0365, 0.014, mat("susu_band"), seg=12, caps=False)
-    for i in range(6):
-        x = cx3 - 0.34 + i * 0.13
-        can(b, x, cy3 - 0.04, tops[2], 0.105, 0.036, mat("susu_can"))
-        b.cyl((x, cy3 - 0.04, tops[2] + 0.062), 0.0365, 0.014, mat("susu_band"), seg=12, caps=False)
-    b.finish()
-
-    b = B("product_air_mineral", bevel=0.0)
-    z = tops[0]
-    for r_ in range(2):
-        for i in range(7):
-            x = -0.9 - 0.42 + i * 0.14
-            bottle(b, x, 1.74 + r_ * 0.12, z, 0.24, 0.034, mat("bottle_blue"), mat("bottle_cap_blue"))
-    b.finish()
-
-    b = B("product_kaleng", bevel=0.0)
-    z = tops[1]
-    cols = [mat("can_red"), mat("can_green"), mat("can_blue")]
-    for r_ in range(2):
-        for i in range(8):
-            x = -0.9 - 0.45 + i * 0.13
-            can(b, x, 1.74 + r_ * 0.11, z, 0.115, 0.033, cols[(i + r_) % 3], mat("can_metal"))
-    b.finish()
-
-    b = B("product_sachet", bevel=0.0012)
-    z = tops[2]
-    for i in range(8):
-        pack(b, -0.9 - 0.44 + i * 0.125, 1.80, z, 0.095, 0.055, 0.135, mat("sachet_cream") if i % 2 else mat("coffee_brown"), rng.uniform(-0.1, 0.1))
-    # shelf_back_3 top: sparse 3 boxes
+    # ---------- KOPI sachet (kotak coklat/krem 0.11 x 0.07 x 0.15, rak atas)
+    def kopi(b, cx, z, rows, n=7, x0=-0.42, step=0.13, w=0.11, h=0.15, jit=0.09):
+        for row, yy in enumerate(rows):
+            for i in range(n):
+                pack(b, cx + x0 + i * step, yy, z, w, 0.07, h, mat("coffee_brown") if (i + row) % 3 else mat("sachet_cream"), rng.uniform(-jit, jit))
+    kopi(pb("kopi"), bx[0], tops[3], [rf])
+    kopi(pb("kopi", True), bx[0], tops[3], R11[1:])
+    kopi(pb("kopi", True), bx[2], tops[3], [rf], n=5, x0=-0.34, step=0.17, w=0.13, h=0.16, jit=0.08)
+    kopi(pb("kopi", True), bx[2], tops[3], R[1:], n=5, x0=-0.34, step=0.17, w=0.13, h=0.16, jit=0.08)
     for i in range(3):
-        pack(b, cx3 - 0.3 + i * 0.24, 1.79, tops[3], 0.13, 0.07, 0.16, mat("coffee_brown") if i % 2 else mat("sachet_cream"), rng.uniform(-0.08, 0.08))
-    b.finish()
+        pack(pb("kopi", True), -2.82, -0.75 - 0.3 + i * 0.3, tops[3], 0.12, 0.16, 0.18, mat("coffee_brown"), rng.uniform(-0.08, 0.08))
 
-    b = B("product_telur", bevel=0.002)
-    z = tops[1]
-    tx, ty = cx3 + 0.1, cy3
-    b.box((tx, ty, z + 0.025), (0.32, 0.13, 0.05), mat("tray_pulp"), uv_scale=2)
-    for i in range(5):
-        for j in range(2):
-            b.sphere((tx - 0.128 + i * 0.064, ty - 0.032 + j * 0.064, z + 0.068), 0.026, mat("egg_shell"), seg=10, rings=6, scale=(1.0, 1.0, 0.85))
-    b.finish()
-
-
-def build_products_side():
-    # left wall shelves: x center -2.82, rotz +90deg -> width runs along Y, depth along X
-    board_tops = [0.30, 0.82, 1.34, 1.84]
-    xin = -2.82  # center of shelf depth (x spans -2.99..-2.65)
-
-    def put(name, fn):
-        b = B(name, bevel=0.0015)
-        fn(b)
-        b.finish()
-
-    def side1(b):
-        # lvl0: sachet boxes row along y (center 0.75, y -0.55..0.55 of shelf)
-        for i in range(8):
-            pack(b, xin - 0.02, 0.75 - 0.5 + i * 0.14, board_tops[0], 0.06, 0.14, 0.16, mat("coffee_brown") if i % 2 else mat("sachet_cream"), rng.uniform(-0.08, 0.08))
-        # lvl1: bottles
-        for r_ in range(2):
-            for i in range(6):
-                bottle(b, xin - 0.07 + r_ * 0.12, 0.75 - 0.45 + i * 0.18, board_tops[1], 0.24, 0.034, mat("bottle_green") if i % 2 else mat("bottle_blue"), mat("bottle_cap_red"))
-        # lvl2: cans
-        for r_ in range(2):
+    # ---------- SUSU kental manis (kaleng krem 0.105 + pita hijau)
+    def susu(b, cx, z, rows):
+        for yy in rows:
             for i in range(7):
-                can(b, xin - 0.06 + r_ * 0.11, 0.75 - 0.48 + i * 0.16, board_tops[2], 0.115, 0.033, [mat("can_blue"), mat("can_red"), mat("can_green")][i % 3])
-        # lvl3: snack packs
-        for i in range(5):
-            pack(b, xin, 0.75 - 0.4 + i * 0.2, board_tops[3], 0.07, 0.14, 0.17, [mat("snack_yellow"), mat("snack_orange"), mat("snack_pink")][i % 3], rng.uniform(-0.12, 0.12))
-
-    put("product_side_a", side1)
-
-    def side2(b):
-        # lvl0: mie packs
-        for r_ in range(2):
-            for i in range(5):
-                pack(b, xin - 0.06 + r_ * 0.13, -0.75 - 0.42 + i * 0.2, board_tops[0], 0.09, 0.13, 0.17, mat("mie_red") if (i + r_) % 2 else mat("mie_yellow"), rng.uniform(-0.1, 0.1))
-        # lvl1: snack bags
+                x = cx - 0.42 + i * 0.13
+                can(b, x, yy, z, 0.105, 0.036, mat("susu_can"))
+                b.cyl((x, yy, z + 0.062), 0.0365, 0.014, mat("susu_band"), seg=12, caps=False)
+    susu(pb("susu"), bx[0], tops[1], [rf])
+    susu(pb("susu", True), bx[0], tops[1], R[1:])
+    b = pb("susu", True)
+    for r_ in range(2):
         for i in range(6):
-            pack(b, xin, -0.75 - 0.46 + i * 0.18, board_tops[1], 0.07, 0.13, 0.19, [mat("snack_pink"), mat("snack_yellow"), mat("snack_orange")][i % 3], rng.uniform(-0.14, 0.14))
-        # lvl2: susu cans
-        for r_ in range(2):
-            for i in range(6):
-                cx_ = xin - 0.07 + r_ * 0.12
-                cy_ = -0.75 - 0.42 + i * 0.17
-                can(b, cx_, cy_, board_tops[2], 0.105, 0.036, mat("susu_can"))
-                b.cyl((cx_, cy_, board_tops[2] + 0.062), 0.0365, 0.014, mat("susu_band"), seg=12, caps=False)
-        # lvl3: sparse boxes
-        for i in range(3):
-            pack(b, xin, -0.75 - 0.3 + i * 0.3, board_tops[3], 0.12, 0.16, 0.18, mat("coffee_brown"), rng.uniform(-0.08, 0.08))
+            x, y = -2.82 - 0.07 + r_ * 0.12, -0.75 - 0.42 + i * 0.17
+            can(b, x, y, tops[2], 0.105, 0.036, mat("susu_can"))
+            b.cyl((x, y, tops[2] + 0.062), 0.0365, 0.014, mat("susu_band"), seg=12, caps=False)
 
-    put("product_side_b", side2)
+    # ---------- SNACK keripik (kantong 0.12 x 0.07 x 0.18-0.19)
+    cols = [mat("snack_yellow"), mat("snack_orange"), mat("snack_pink")]
+    b = pb("snack")
+    for i in range(7):
+        pack(b, bx[0] - 0.44 + i * 0.135, rf, tops[2], 0.12, 0.07, 0.19, cols[i % 3], rng.uniform(-0.12, 0.12))
+    b = pb("snack", True)
+    for i in range(7):
+        pack(b, bx[0] - 0.44 + i * 0.135, rf + 0.10, tops[2], 0.12, 0.07, 0.19, cols[(i + 1) % 3], rng.uniform(-0.12, 0.12))
+    for yy, k in ((rf, 1), (rf + 0.10, 2)):
+        for i in range(5):
+            pack(b, bx[2] - 0.34 + i * 0.17, yy, tops[1], 0.12, 0.07, 0.18, cols[(i + k) % 3], rng.uniform(-0.12, 0.12))
+    for i in range(5):
+        pack(b, -2.82, 0.75 - 0.4 + i * 0.2, tops[3], 0.07, 0.14, 0.17, cols[i % 3], rng.uniform(-0.12, 0.12))
+    for i in range(6):
+        pack(b, -2.82, -0.75 - 0.46 + i * 0.18, tops[1], 0.07, 0.13, 0.19, [cols[2], cols[0], cols[1]][i % 3], rng.uniform(-0.14, 0.14))
+
+    # ---------- AIR mineral (botol biru 0.24, rak atas)
+    def botol(b, cx, z, rows):
+        for yy in rows:
+            for i in range(7):
+                bottle(b, cx - 0.42 + i * 0.14, yy, z, 0.24, 0.034, mat("bottle_blue"), mat("bottle_cap_blue"))
+    botol(pb("air"), bx[1], tops[3], [rf])
+    botol(pb("air", True), bx[1], tops[3], R11[1:])
+    b = pb("air", True)
+    for r_ in range(2):
+        for i in range(6):
+            bottle(b, -2.82 - 0.07 + r_ * 0.12, 0.75 - 0.45 + i * 0.18, tops[1], 0.24, 0.034, mat("bottle_green") if i % 2 else mat("bottle_blue"), mat("bottle_cap_red"))
+
+    # ---------- KALENG minuman (0.115, merah/hijau/biru)
+    can_cols = [mat("can_red"), mat("can_green"), mat("can_blue")]
+    def kaleng(b, cx, z, rows):
+        for row, yy in enumerate(rows):
+            for i in range(8):
+                can(b, cx - 0.455 + i * 0.13, yy, z, 0.115, 0.033, can_cols[(i + row) % 3], mat("can_metal"))
+    kaleng(pb("kaleng"), bx[1], tops[1], [rf])
+    kaleng(pb("kaleng", True), bx[1], tops[1], R[1:])
+    b = pb("kaleng", True)
+    for r_ in range(2):
+        for i in range(7):
+            can(b, -2.82 - 0.06 + r_ * 0.11, 0.75 - 0.48 + i * 0.16, tops[2], 0.115, 0.033, [mat("can_blue"), mat("can_red"), mat("can_green")][i % 3])
+
+    # ---------- TEH celup (kotak hijau 0.125 x 0.065 x 0.13 + pita krem)
+    def teh(b, cx, z, rows, band=True):
+        for row, yy in enumerate(rows):
+            for i in range(6):
+                x = cx - 0.375 + i * 0.15
+                pack(b, x, yy, z, 0.125, 0.065, 0.13, mat("plastic_green") if (i + row) % 4 else mat("mie_green"), rng.uniform(-0.07, 0.07))
+                if band and row == 0:
+                    b.box((x, yy - 0.0345, z + 0.065), (0.10, 0.006, 0.05), mat("sachet_cream"))
+    teh(pb("teh"), bx[1], tops[2], [rf])
+    teh(pb("teh", True), bx[1], tops[2], R[1:], band=False)
+    b = pb("teh", True)
+    for i in range(8):
+        pack(b, -2.84 - 0.0, 0.75 - 0.5 + i * 0.14, tops[0], 0.06, 0.14, 0.16, mat("plastic_green") if i % 2 else mat("sachet_cream"), rng.uniform(-0.08, 0.08))
+
+    # ---------- ROTI manis (pak bantal rebahan 0.16 x 0.10 x 0.085, emas + pita krem)
+    def roti(b, cx, z, rows, trim=True):
+        for row, yy in enumerate(rows):
+            for i in range(6):
+                x = cx - 0.375 + i * 0.15
+                y = yy + rng.uniform(-0.004, 0.004)
+                b.box((x, y, z + 0.0425), (0.16, 0.10, 0.085), mat("roti_gold"), rot=(0, 0, rng.uniform(-0.05, 0.05)))
+                if trim and row == 0:
+                    b.box((x, y - 0.052, z + 0.0425), (0.11, 0.008, 0.042), mat("roti_cream"))
+                    for sx in (-1, 1):
+                        b.box((x + sx * 0.085, y, z + 0.0425), (0.022, 0.06, 0.045), mat("roti_cream"))
+    roti(pb("roti", bevel=0.012), bx[1], tops[0], [rf])
+    roti(pb("roti", True, bevel=0.012), bx[1], tops[0], R12[1:], trim=False)
+
+    # ---------- SABUN mandi (karton 0.11 x 0.07 x 0.11, biru muda/putih/krem + pita kontras)
+    soap_sets = [(mat("bottle_blue"), mat("plastic_white")), (mat("plastic_white"), mat("bottle_blue")),
+                 (mat("plastic_cream"), mat("snack_pink")), (mat("bottle_blue"), mat("plastic_white")),
+                 (mat("plastic_white"), mat("bottle_blue")), (mat("plastic_cream"), mat("snack_pink"))]
+    def sabun(b, cx, z, rows, band=True, off=0):
+        for row, yy in enumerate(rows):
+            for i in range(6):
+                x = cx - 0.40 + i * 0.16
+                body, bd = soap_sets[(i + row * 3 + off) % 6]
+                b.box((x, yy, z + 0.055), (0.11, 0.07, 0.11), body, rot=(0, 0, rng.uniform(-0.06, 0.06)))
+                if band and row == 0:
+                    b.box((x, yy - 0.036, z + 0.055), (0.085, 0.008, 0.038), bd)
+    sabun(pb("sabun", bevel=0.008), bx[2], tops[0], [rf])
+    sabun(pb("sabun", True, bevel=0.008), bx[2], tops[0], R11[1:], band=False, off=3)
+
+    # ---------- ROKOK ketengan (bungkus fiktif ROKOK API / ROKOK LAUT, atlas label)
+    rects = [(0.0, 0.5, 0.5, 1.0), (0.5, 0.5, 1.0, 1.0)]
+    # kanonik: baris depan di atas counter kasir (paling dekat pelanggan, gampang di-tap)
+    b = pb("rokok")
+    for i in range(8):
+        b.box((0.635 + i * 0.072, -1.762, 0.95 + 0.0425), (0.058, 0.026, 0.085), mat("label_atlas"), uv_rect=rects[i % 2])
+    # display: baris belakang counter + rak_back_3 lvl2 (2 baris)
+    b = pb("rokok", True)
+    for i in range(7):
+        b.box((0.675 + i * 0.072, -1.718, 0.95 + 0.0425), (0.058, 0.026, 0.085), mat("label_atlas"), uv_rect=rects[(i + 1) % 2])
+    for row, (yy, cnt, x0) in enumerate([(rf - 0.01, 7, bx[2] - 0.225), (rf + 0.04, 6, bx[2] - 0.19)]):
+        for i in range(cnt):
+            b.box((x0 + i * 0.075, yy, tops[2] + 0.0425), (0.058, 0.026, 0.085), mat("label_atlas"), uv_rect=rects[(i + row) % 2])
+
+    for bb in builders.values():
+        bb.finish()
+    print("PRODUCTS", len(builders), sorted(builders))
 
 
 # --------------------------------------------------------------------------- counter / register / rack
@@ -1086,20 +1281,17 @@ def scale_reference():
 
 def render_shots():
     scene = bpy.context.scene
-    ref = scale_reference()
-    ref.hide_render = True
     shots = [
-        ("warung_kit_overview", (2.65, -1.62, 1.58), (-0.5, 0.85, 0.92), 18),
-        ("warung_kit_shelf", (-0.25, 0.05, 1.42), (-1.15, 1.85, 1.00), 24),
-        ("warung_kit_counter", (0.28, -0.58, 1.42), (1.34, -1.62, 0.98), 26),
-        ("warung_kit_cooler", (0.58, 0.32, 1.42), (1.92, 1.66, 1.00), 24),
-        ("warung_kit_lights", (-2.55, -1.72, 1.42), (0.25, 0.90, 1.80), 18),
-        ("warung_kit_exterior", (0.55, -5.25, 1.62), (0.50, -1.90, 1.46), 22),
-        ("warung_kit_front_corner", (1.10, 0.55, 1.45), (-2.00, -1.50, 0.95), 20),
-        ("warung_kit_scale", (2.40, -1.55, 1.50), (-0.55, 0.75, 0.88), 20),
+        ("warung_kit2_overview", (2.65, -1.62, 1.58), (-0.5, 0.85, 0.92), 18),
+        ("warung_kit2_shelf", (-0.85, -0.90, 1.46), (-0.90, 1.80, 1.05), 20),
+        ("warung_kit2_shelf_left", (-0.75, 0.45, 1.52), (-2.15, 1.80, 1.15), 24),
+        ("warung_kit2_shelf_right", (0.75, 0.35, 1.50), (0.20, 1.80, 1.15), 24),
+        ("warung_kit2_counter", (0.28, -0.58, 1.42), (1.20, -1.62, 1.00), 26),
+        ("warung_kit2_cooler", (0.58, 0.32, 1.42), (1.92, 1.66, 1.00), 24),
+        ("warung_kit2_lights", (-2.55, -1.72, 1.42), (0.25, 0.90, 1.80), 18),
+        ("warung_kit2_exterior", (0.55, -5.25, 1.62), (0.50, -1.90, 1.46), 22),
     ]
     for name, loc, target, lens in shots:
-        ref.hide_render = name != "warung_kit_scale"
         cam = camera("cam_" + name, loc, target, lens)
         scene.camera = cam
         scene.render.filepath = os.path.join(SHOTS, name + ".jpg")
@@ -1118,18 +1310,14 @@ def main():
     shelf("shelf_back_3", 0.35, 1.80, 1.15, 0.36, 1.90, tops, 0.0, seed=3)
     shelf("shelf_side_1", -2.82, 0.75, 1.30, 0.34, 1.90, tops, math.pi / 2, seed=4)
     shelf("shelf_side_2", -2.82, -0.75, 1.30, 0.34, 1.90, tops, math.pi / 2, seed=5)
-    build_products_back()
-    build_products_side()
+    build_products()
     build_counter()
     build_cooler()
     floor_clutter()
     bulbs_and_neon()
     sign_and_door()
 
-    objs = [o for o in bpy.context.scene.objects if o.type == "MESH"]
-    for o in objs:
-        for p in o.data.polygons:
-            pass
+    merge_materials()
     if not NO_AO:
         bake_ao()
     export_glb()

@@ -10,3 +10,6 @@ android/capacitor-cordova-android-plugins/build/
 ios/App/Pods/
 playwright-report/
 test-results/
+
+# Blender backups
+*.blend1
