@@ -21,7 +21,7 @@ import {
   startRush,
   tickRush,
 } from '../src/core/rush';
-import { SLOT_FALLBACKS, SLOT_POSITIONS, collisionFree, entryPath, exitPath, pathCollisionFree } from '../src/core/layout';
+import { ENTRY_CORE, EXIT_OUTSIDE, SLOT_FALLBACKS, SLOT_POSITIONS, clipEntryPathToZ, clipExitPathToZ, collisionFree, entryPath, exitPath, pathCollisionFree } from '../src/core/layout';
 
 function seq(values: number[]): () => number {
   let i = 0;
@@ -196,5 +196,33 @@ describe('rush third customer slot', () => {
         expect(d).toBeGreaterThan(0.6);
       }
     }
+  });
+});
+
+describe('portrait band path clipping', () => {
+  it('trims entry/exit paths to the visible side of the portrait clip plane', () => {
+    const CLIP = 1.98;
+    for (let slot = 0; slot < SLOT_POSITIONS.length; slot++) {
+      const entry = clipEntryPathToZ(entryPath(slot), CLIP);
+      // starts at the doorway plane, never behind the portrait clipping plane
+      expect(entry[0].z).toBeCloseTo(CLIP, 5);
+      expect(entry.every((p) => p.z <= CLIP + 1e-9)).toBe(true);
+      expect(entry.at(-1)).toEqual(SLOT_POSITIONS[slot]);
+      expect(pathCollisionFree(entry)).toBe(true);
+      // the original (landscape) entry still starts outside at the door core
+      expect(entryPath(slot)[0]).toEqual(ENTRY_CORE[0]);
+
+      const exit = clipExitPathToZ(exitPath(slot), CLIP);
+      expect(exit.every((p) => p.z <= CLIP + 1e-9)).toBe(true);
+      expect(exit.at(-1)!.z).toBeCloseTo(CLIP, 5);
+      expect(exit[0]).toEqual(exitPath(slot)[0]);
+      expect(pathCollisionFree(exit)).toBe(true);
+      // the original exit still ends outside
+      expect(exitPath(slot).at(-1)).toEqual(EXIT_OUTSIDE[0]);
+    }
+    // paths already inside the plane are untouched
+    const inside = [{ x: 0, z: 0 }, { x: 0.5, z: 0.5 }];
+    expect(clipEntryPathToZ(inside, CLIP)).toEqual(inside);
+    expect(clipExitPathToZ(inside, CLIP)).toEqual(inside);
   });
 });

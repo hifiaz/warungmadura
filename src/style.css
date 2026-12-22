@@ -96,6 +96,8 @@ html, body, #app { margin: 0; width: 100%; height: 100%; overflow: hidden; backg
 .btn.ghost { background: rgba(255, 255, 255, 0.08); color: var(--ink); border: 1px solid var(--line); }
 .btn.big { padding: 12px 22px; font-size: 17px; border-radius: 14px; width: 100%; }
 .btn.serve { min-width: 128px; font-size: 15px; }
+.btn.serve .serve-short { display: none; }
+.btn.serve .serve-long { display: inline; }
 
 /* ---------------- overlays ---------------- */
 .overlay { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; padding: 14px; background: rgba(4, 6, 14, 0.72); backdrop-filter: blur(5px); z-index: 10; overflow-y: auto; }
@@ -185,12 +187,17 @@ html, body, #app { margin: 0; width: 100%; height: 100%; overflow: hidden; backg
   .gameover .how { display: none; }
 }
 
-/* ---------------- portrait (390x844): 3D top band + HUD/cart below ---------------- */
+/* ---------------- portrait: 3D top band + HUD/cart below ---------------- */
 @media (orientation: portrait) {
-  #venue { height: 60dvh; bottom: auto; }
-  #customer-tags { height: 60dvh; bottom: auto; }
-  #hud { top: 60dvh; height: 40dvh; bottom: 0; background: linear-gradient(180deg, #121a34 0%, #0a1026 100%); border-top: 1px solid rgba(255, 240, 214, 0.22); padding-top: 8px; overflow: hidden; }
+  :root { --band: 60dvh; }
+  #venue { height: var(--band); bottom: auto; }
+  #customer-tags { height: var(--band); bottom: auto; }
+  #hud { top: var(--band); bottom: 0; height: auto; background: linear-gradient(180deg, #121a34 0%, #0a1026 100%); border-top: 1px solid rgba(255, 240, 214, 0.22); padding-top: 8px; overflow-y: auto; pointer-events: auto; -webkit-overflow-scrolling: touch; }
   #rush-banner { top: 28%; }
+  .btn.serve .serve-short { display: inline; }
+  .btn.serve .serve-long { display: none; }
+  .cart-items { flex-wrap: nowrap; overflow-x: auto; }
+  .cart-chip { flex: 0 0 auto; white-space: nowrap; }
   .hud-top { gap: 4px; }
   .pill { font-size: 11.5px; padding: 4px 7px; }
   .pill.target { padding: 3px 7px; }
@@ -207,4 +214,8 @@ html, body, #app { margin: 0; width: 100%; height: 100%; overflow: hidden; backg
   .card h1 { font-size: 30px; }
   .card h2 { font-size: 20px; }
   .upg-info b { font-size: 12.5px; }
+}
+/* short portrait phones (iPhone SE/8, small Androids): give the HUD/cart more room */
+@media (orientation: portrait) and (max-height: 780px) {
+  :root { --band: clamp(40dvh, calc(100dvh - 300px), 60dvh); }
 }

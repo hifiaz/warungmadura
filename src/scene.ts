@@ -26,6 +26,8 @@ import {
   KIT_PROP_FOOTPRINTS,
   SLOT_FALLBACKS,
   SLOT_POSITIONS,
+  clipEntryPathToZ,
+  clipExitPathToZ,
   entryPath,
   exitPath,
   mergeKitObstacles,
@@ -90,7 +92,7 @@ export interface Venue {
   controls: OrbitControls;
   customers: CustomerView[];
   kitMounted: boolean;
-  resize(width: number, height: number): void;
+  resize(width: number, height: number, portrait?: boolean): void;
   render(): void;
   update(dt: number): number[];
   /** advance character AnimationMixers (pass 0 while paused/menus) */
@@ -293,6 +295,13 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
   // kit/greybox front-wall nodes hidden in portrait so the outside camera can see in
   let kitFrontNodes: THREE.Object3D[] = [];
   const PORTRAIT_HIDDEN_NODES = ['wall_front', 'door', 'window_kisi', 'sign_warung'];
+  /** portrait layout comes from the CSS @media (orientation: portrait) band, not the canvas aspect */
+  let portraitMode = false;
+  const PORTRAIT_ASPECT = 0.771; // 390 / (60dvh of 844)
+  const PORTRAIT_FOV = 74;
+  const PORTRAIT_CLIP_Z = 1.98;
+  // temporary vectors for path clipping (no per-customer allocation churn)
+  const tmpPoint2 = { x: 0, z: 0 };
 
   /** Clip everything in front of the room (z > 2.02): front wall, door, exterior signs. */
   const PORTRAIT_CLIP = [new THREE.Plane(new THREE.Vector3(0, 0, -1), 2.02)];
@@ -333,7 +342,14 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     const preset = portrait ? CAM_PORT : CAM_LAND;
     camera.position.copy(preset.pos);
     controls.target.copy(preset.target);
-    camera.fov = preset.fov;
+    // narrow (taller than the reference 390x844 band) screens widen the vertical
+    // FOV just enough to keep the same horizontal coverage; caps at 95°.
+    if (portrait) {
+      const factor = PORTRAIT_ASPECT / Math.min(PORTRAIT_ASPECT, camera.aspect);
+      camera.fov = Math.min(95, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(PORTRAIT_FOV) / 2) * factor)));
+    } else {
+      camera.fov = preset.fov;
+    }
     camera.updateProjectionMatrix();
     // slightly smaller product labels in portrait so the edge shelves (Kopi / Rokok) stay inside the frame
     for (const node of productNodes.values()) {
@@ -831,6 +847,20 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       .map((asset) => ({ asset, template: asset.template, clips: asset.clips }));
   }
 
+  /** Entry path: in portrait start at the doorway plane so the clipped front wall never pops the customer in. */
+  function customerEntryPath(slot: number): THREE.Vector3[] {
+    const raw = entryPath(slot, activeSlots);
+    const pts = portraitMode ? clipEntryPathToZ(raw, PORTRAIT_CLIP_Z) : raw;
+    return pts.map((p) => new THREE.Vector3(p.x, 0, p.z));
+  }
+
+  /** Exit path: in portrait the walk ends at the doorway plane where the clip cuts the doorway. */
+  function customerExitPath(slot: number): THREE.Vector3[] {
+    const raw = exitPath(slot, activeSlots);
+    const pts = portraitMode ? clipExitPathToZ(raw, PORTRAIT_CLIP_Z) : raw;
+    return pts.map((p) => new THREE.Vector3(p.x, 0, p.z));
+  }
+
   /** Pick the waiting spot not reserved by another customer still at/heading to its slot. */
   function freeSlot(): number {
     const busy = new Set<number>();
@@ -888,7 +918,7 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       view.path =
         from.z > 1.9
           ? [new THREE.Vector3(DOOR_X, 0, 4.0)]
-          : exitPath(view.slot, activeSlots).map((p) => new THREE.Vector3(p.x, 0, p.z));
+          : customerExitPath(view.slot);
       if (view.rig?.actions.walk) view.rig.actions.walk.setEffectiveTimeScale(walkTimeScale(view.speed));
     }
   }
@@ -945,7 +975,13 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       group.add(body, head, hair);
       group.scale.setScalar(0.85);
     }
-    group.position.set(DOOR_X, 0, 3.2); // outside, enters through the door at x ≈ 2.35
+    const entry = customerEntryPath(slot);
+    if (portraitMode && entry.length) {
+      // portrait clipping hides z > 2.02: start at the doorway plane so nobody pops in
+      group.position.set(entry[0].x, 0, entry[0].z);
+    } else {
+      group.position.set(DOOR_X, 0, 3.2); // outside, enters through the door at x ≈ 2.35
+    }
     scene.add(group);
 
     const bubbleTex = canvasTexture(512, 156, () => {});
@@ -965,7 +1001,7 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       group,
       bubble,
       slot,
-      path: entryPath(slot, activeSlots).map((p) => new THREE.Vector3(p.x, 0, p.z)),
+      path: entry,
       speed: WALK_IN_SPEED * speedMult,
       speedMult,
       expired: false,
@@ -1269,14 +1305,17 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     controls,
     customers,
     kitMounted: false,
-    resize(width: number, height: number) {
+    resize(width: number, height: number, portrait?: boolean) {
       const w = Math.max(1, width);
       const h = Math.max(1, height);
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
-      // landscape/portrait presets carry their own FOV (portrait no longer uses ~117°)
-      applyCameraPreset(camera.aspect < 1);
+      // portrait = viewport orientation (the CSS band), NOT the band canvas aspect:
+      // a tablet portrait band canvas can be wider than tall yet still needs CAM_PORT.
+      const isPortrait = portrait ?? camera.aspect < 1;
+      portraitMode = isPortrait;
+      applyCameraPreset(isPortrait);
       camera.updateProjectionMatrix();
     },
     render() {
@@ -1320,7 +1359,7 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       selectedCustomerId = id;
     },
     resetCamera() {
-      applyCameraPreset(camera.aspect < 1, true);
+      applyCameraPreset(portraitMode, true);
     },
     project,
     productScreenPositions,

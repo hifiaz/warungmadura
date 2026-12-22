@@ -152,3 +152,44 @@ export function resolveSafeSlot(
   const fallback = fallbacks.find((f) => collisionFree(f, obstacles)) ?? fallbacks[slotIndex] ?? primary;
   return { slot: fallback, shifted: true };
 }
+
+/**
+ * Portrait band camera clips geometry in front of the room (z > clipZ), so
+ * walking paths are trimmed to the visible side: entry starts at the doorway
+ * plane (no pop-in from behind the clipped front wall) and exit stops there.
+ */
+export function clipEntryPathToZ(points: Point2[], clipZ: number): Point2[] {
+  const out: Point2[] = [];
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (p.z <= clipZ) {
+      if (!out.length && i > 0 && points[i - 1].z > clipZ) {
+        const prev = points[i - 1];
+        const t = (clipZ - prev.z) / (p.z - prev.z);
+        out.push({ x: prev.x + (p.x - prev.x) * t, z: clipZ });
+      }
+      out.push({ x: p.x, z: p.z });
+    } else if (out.length) {
+      break;
+    }
+  }
+  return out;
+}
+
+export function clipExitPathToZ(points: Point2[], clipZ: number): Point2[] {
+  const out: Point2[] = [];
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (p.z <= clipZ) {
+      out.push({ x: p.x, z: p.z });
+      continue;
+    }
+    if (out.length) {
+      const prev = points[i - 1];
+      const t = (clipZ - prev.z) / (p.z - prev.z);
+      out.push({ x: prev.x + (p.x - prev.x) * t, z: clipZ });
+    }
+    break;
+  }
+  return out;
+}

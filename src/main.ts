@@ -212,10 +212,14 @@ function skuName(id: string): string {
 
 const venue = createVenue(canvas, (hit: TapHit | null) => onTap(hit));
 
+/** Portrait layout is chosen by viewport orientation (matches the CSS @media band). */
+function isPortraitViewport(): boolean {
+  return window.matchMedia?.('(orientation: portrait)').matches ?? window.innerHeight >= window.innerWidth;
+}
 function resize(): void {
   const w = canvas.clientWidth || window.innerWidth;
   const h = canvas.clientHeight || window.innerHeight;
-  venue.resize(w, h);
+  venue.resize(w, h, isPortraitViewport());
 }
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => window.setTimeout(resize, 120));
@@ -287,7 +291,7 @@ function renderCart(): void {
     <div class="cart-foot">
       <span>Total <b>${total}</b></span>
       <button type="button" class="btn ghost" data-cart-act="clear" ${cart.length ? '' : 'disabled'}>Kosongkan</button>
-      <button type="button" class="btn primary serve" data-cart-act="serve" ${canServe ? '' : 'disabled'} title="${targetText ? 'Untuk pesanan ' + targetText : 'Pilih pelanggan'}">SERAHKAN${targetText ? ` → ${targetText}` : ''}</button>
+      <button type="button" class="btn primary serve" data-cart-act="serve" ${canServe ? '' : 'disabled'} title="${targetText ? 'Untuk pesanan ' + targetText : 'Pilih pelanggan'}"><span class="serve-short">SERAHKAN${target ? ` (${target.order.length})` : ''}</span><span class="serve-long">SERAHKAN${targetText ? ` → ${targetText}` : ''}</span></button>
     </div>`;
 }
 
@@ -396,15 +400,18 @@ function updateTags(): void {
     }
   }
   if (anchors.length) {
-    // queue tags vertically between the HUD (pills + hint) and the cart bar
+    // queue tags vertically inside the tag layer; landscape avoids the overlaid HUD,
+    // portrait uses the full 3D band (HUD/cart live below it).
     const hudRect = hudTopEl.getBoundingClientRect();
     const hintRect = hintEl.getBoundingClientRect();
     const cartRect = cartEl.getBoundingClientRect();
+    const portrait = isPortraitViewport();
+    const layerH = tagsRoot.clientHeight || window.innerHeight;
     const placements = layoutOrderTags(anchors, {
       width: tagsRoot.clientWidth || window.innerWidth,
-      height: tagsRoot.clientHeight || window.innerHeight,
-      safeTop: Math.max(hudRect.bottom, hintRect.bottom) + 6,
-      safeBottom: cartRect.top - 6,
+      height: layerH,
+      safeTop: portrait ? 6 : Math.max(hudRect.bottom, hintRect.bottom) + 6,
+      safeBottom: portrait ? layerH - 6 : cartRect.top - 6,
     });
     for (const pl of placements) {
       const tag = tagEls.get(pl.id);
