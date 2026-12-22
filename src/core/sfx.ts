@@ -7,7 +7,7 @@
  */
 import { currentAudioContext } from '../audio';
 
-export type SfxName = 'pick' | 'coin' | 'wrong' | 'serve' | 'enter' | 'dayDone' | 'combo';
+export type SfxName = 'pick' | 'coin' | 'wrong' | 'serve' | 'enter' | 'dayDone' | 'combo' | 'rush';
 
 export interface SfxNote {
   /** Hz */
@@ -21,7 +21,7 @@ export interface SfxNote {
   gain: number;
 }
 
-export const SFX_NAMES: SfxName[] = ['pick', 'coin', 'wrong', 'serve', 'enter', 'dayDone', 'combo'];
+export const SFX_NAMES: SfxName[] = ['pick', 'coin', 'wrong', 'serve', 'enter', 'dayDone', 'combo', 'rush'];
 
 const NOTES: Record<SfxName, SfxNote[]> = {
   // short pop
@@ -46,6 +46,12 @@ const NOTES: Record<SfxName, SfxNote[]> = {
     { freq: 523, start: 0, dur: 0.16, type: 'triangle', gain: 0.26 },
     { freq: 659, start: 0.16, dur: 0.16, type: 'triangle', gain: 0.26 },
     { freq: 784, start: 0.32, dur: 0.32, type: 'triangle', gain: 0.28 },
+  ],
+  // rush hour: quick ascending bell
+  rush: [
+    { freq: 880, start: 0, dur: 0.07, type: 'triangle', gain: 0.26 },
+    { freq: 1175, start: 0.07, dur: 0.07, type: 'triangle', gain: 0.26 },
+    { freq: 1568, start: 0.14, dur: 0.16, type: 'triangle', gain: 0.28 },
   ],
   // combo up blip
   combo: [

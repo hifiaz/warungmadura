@@ -28,6 +28,13 @@ html, body, #app { margin: 0; width: 100%; height: 100%; overflow: hidden; backg
 .cust-tag.ok .ctag-kicker { color: #1f8a3d; }
 .cust-tag.ok::after { border-top-color: #1f8a3d; }
 .cust-tag.bad { animation: tagShake 0.42s ease; border-color: #e0443f; box-shadow: 0 0 0 3px rgba(255, 90, 106, 0.6), 0 4px 14px rgba(0, 0, 0, 0.45); }
+.cust-tag.t-buru { border-color: #e0781e; box-shadow: 0 0 0 2px rgba(255, 150, 60, 0.45), 0 4px 14px rgba(0, 0, 0, 0.45); }
+.cust-tag.t-buru .ctag-kicker { display: inline-block; color: #b5451a; animation: tagJitter 0.32s ease-in-out infinite alternate; }
+.cust-tag.t-buru::after { border-top-color: #e0781e; }
+@keyframes tagJitter { from { translate: -2px 0; } to { translate: 2px 0; } }
+.cust-tag.t-royal { border-color: #8a4bd0; background: #fff7e2; box-shadow: 0 0 0 2px rgba(170, 110, 255, 0.5), 0 4px 14px rgba(0, 0, 0, 0.45); }
+.cust-tag.t-royal .ctag-kicker { color: #6a2fa8; }
+.cust-tag.t-royal::after { border-top-color: #8a4bd0; }
 @keyframes tagShake { 0%, 100% { margin-left: 0; } 20% { margin-left: -6px; } 40% { margin-left: 6px; } 60% { margin-left: -4px; } 80% { margin-left: 4px; } }
 .cust-tag.selected { border-color: #f0a020; box-shadow: 0 0 0 3px rgba(255, 200, 90, 0.55), 0 4px 14px rgba(0, 0, 0, 0.45); }
 .cust-tag.selected::after { border-top-color: #f0a020; }
@@ -57,6 +64,10 @@ html, body, #app { margin: 0; width: 100%; height: 100%; overflow: hidden; backg
 .pill.score .best { font-style: normal; font-size: 9.5px; font-weight: 800; color: #ffe9c2; margin-left: 5px; letter-spacing: 0.04em; }
 .pill.money.pop { animation: moneyPop 0.36s ease; }
 @keyframes moneyPop { 45% { transform: scale(1.16); background: rgba(255, 198, 92, 0.4); } }
+.hint.rush { background: linear-gradient(180deg, rgba(255, 150, 50, 0.95), rgba(224, 96, 20, 0.95)); color: #2a1204; border-color: #ffe08a; font-weight: 800; animation: rushBlink 0.55s ease-in-out infinite alternate; }
+@keyframes rushBlink { from { box-shadow: 0 0 0 rgba(255, 170, 70, 0); } to { box-shadow: 0 0 16px rgba(255, 180, 80, 0.95); } }
+.rush-banner { position: absolute; left: 50%; top: 22%; transform: translate(-50%, -50%) scale(0.65); padding: 10px 26px; border-radius: 999px; background: linear-gradient(180deg, #ffe07a, #ff7a2e); color: #2a1204; font-weight: 900; font-size: 28px; letter-spacing: 0.06em; white-space: nowrap; box-shadow: 0 10px 30px rgba(255, 140, 40, 0.55), 0 0 0 3px rgba(255, 240, 200, 0.75); opacity: 0; pointer-events: none; z-index: 8; transition: opacity 0.18s, transform 0.25s cubic-bezier(0.2, 1.4, 0.4, 1); }
+.rush-banner.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 .hint { width: fit-content; max-width: min(70%, 520px); background: rgba(10, 12, 20, 0.72); border: 1px solid var(--line); border-radius: 14px; padding: 4px 12px; font-size: 12px; line-height: 1.25; color: #ffe9c2; margin: 3px auto 0; text-align: center; backdrop-filter: blur(6px); }
 .pause-btn { position: absolute; top: 0; right: 0; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-size: 17px; line-height: 1; pointer-events: auto; backdrop-filter: blur(8px); }
 .pause-btn:active { background: rgba(255, 190, 100, 0.25); }
@@ -140,6 +151,7 @@ html, body, #app { margin: 0; width: 100%; height: 100%; overflow: hidden; backg
   .pill.target b { font-size: 11px; }
   .pill.combo, .pill.score { font-size: 10.5px; padding: 4px 7px; }
   .float-pay { font-size: 13px; }
+  .rush-banner { font-size: 22px; padding: 7px 20px; top: 26%; }
   .hint { font-size: 10.5px; padding: 3px 10px; max-width: min(70%, 460px); }
   .cart { width: min(620px, 100%); padding: 4px 8px; gap: 3px; border-radius: 12px; }
   .cart-items { flex-direction: row; flex-wrap: nowrap; overflow-x: auto; }

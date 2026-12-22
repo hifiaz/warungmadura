@@ -68,6 +68,8 @@ export interface CustomerView {
   rig?: CustomerRig;
   /** countdown when a one-shot clip is missing (capsule placeholder / clip absent) */
   animTimer: number;
+  /** customer-type walk speed multiplier (buru fast, royal slow) */
+  speedMult: number;
 }
 
 interface ProductNode {
@@ -93,7 +95,7 @@ export interface Venue {
   update(dt: number): number[];
   /** advance character AnimationMixers (pass 0 while paused/menus) */
   animate(dt: number): void;
-  addCustomer(id: number, order: string[], patience: number): CustomerView;
+  addCustomer(id: number, order: string[], patience: number, opts?: { speedMult?: number }): CustomerView;
   serveCustomer(id: number): void;
   fleeCustomer(id: number): void;
   removeCustomer(id: number): void;
@@ -852,8 +854,9 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     }
   }
 
-  function addCustomer(id: number, order: string[], patience: number): CustomerView {
+  function addCustomer(id: number, order: string[], patience: number, opts?: { speedMult?: number }): CustomerView {
     const slot = freeSlot();
+    const speedMult = Number.isFinite(opts?.speedMult) && (opts!.speedMult as number) > 0 ? (opts!.speedMult as number) : 1;
     // waiting spots in front of the counter (contract: slot 0 = 1.7, 0, 0.9; slot 1 clear of stool_1)
     const sx = activeSlots[slot].x;
     const sz = activeSlots[slot].z;
@@ -924,7 +927,8 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       bubble,
       slot,
       path: entryPath(slot, activeSlots).map((p) => new THREE.Vector3(p.x, 0, p.z)),
-      speed: WALK_IN_SPEED,
+      speed: WALK_IN_SPEED * speedMult,
+      speedMult,
       expired: false,
       bodyColor: color,
       headPos: new THREE.Vector3(sx, height, sz),
@@ -953,7 +957,7 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     view.state = 'leaving';
     view.bubble.visible = false;
     // served: play the pay one-shot first, then walk out on payDone; fleeing skips pay
-    view.speed = fast ? FLEE_SPEED : WALK_OUT_SPEED;
+    view.speed = (fast ? FLEE_SPEED : WALK_OUT_SPEED) * (view.speedMult || 1);
     transitionCustomer(view, fast ? 'fled' : 'served');
   }
 

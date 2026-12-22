@@ -38,12 +38,15 @@ export const KIT_PROP_FOOTPRINTS: RectObstacle[] = [
 export const SLOT_POSITIONS: Point2[] = [
   { x: 1.7, z: 0.9 },
   { x: -0.5, z: 0.9 },
+  // third spot used during rush hour (clear of stool_1 / counter)
+  { x: 0.6, z: 0.55 },
 ];
 
 /** Defensive fallback spots used if a kit prop ever overlaps a primary slot. */
 export const SLOT_FALLBACKS: Point2[] = [
   { x: 1.6, z: 0.4 },
   { x: -0.5, z: 0.3 },
+  { x: 0.7, z: 0.4 },
 ];
 
 /** Shared approach from the door to the front of the shelves. */
@@ -59,6 +62,10 @@ export const SLOT_MID: Point2[][] = [
   [
     { x: 1.5, z: 0.3 },
     { x: -0.5, z: 0.3 },
+  ],
+  [
+    { x: 1.5, z: 0.3 },
+    { x: 1.0, z: 0.35 },
   ],
 ];
 

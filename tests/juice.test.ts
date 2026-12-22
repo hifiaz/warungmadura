@@ -147,7 +147,7 @@ describe('save v3 migration', () => {
 
 describe('procedural SFX', () => {
   it('provides valid pure note sequences for every cue', () => {
-    expect(SFX_NAMES).toEqual(['pick', 'coin', 'wrong', 'serve', 'enter', 'dayDone', 'combo']);
+    expect(SFX_NAMES).toEqual(['pick', 'coin', 'wrong', 'serve', 'enter', 'dayDone', 'combo', 'rush']);
     for (const name of SFX_NAMES) {
       const notes = sfxSequence(name);
       expect(notes.length).toBeGreaterThan(0);
@@ -159,7 +159,7 @@ describe('procedural SFX', () => {
       }
     }
     // coin / serve / dayDone are ascending sequences
-    for (const name of ['coin', 'serve', 'dayDone'] as const) {
+    for (const name of ['coin', 'serve', 'dayDone', 'rush'] as const) {
       const f = sfxSequence(name).map((n) => n.freq);
       expect(f.every((v, i) => i === 0 || v > f[i - 1])).toBe(true);
     }

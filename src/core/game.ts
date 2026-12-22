@@ -41,6 +41,44 @@ export function skuById(id: string): Sku | undefined {
 
 export type UpgradeId = 'shelf' | 'customers' | 'patience' | 'price';
 
+// ------------------------------------------------------------------ customer types
+export type CustomerType = 'biasa' | 'buru' | 'royal';
+
+export interface CustomerTypeDef {
+  id: CustomerType;
+  label: string;
+  emoji: string;
+  /** patience multiplier on patienceMax(state) */
+  patienceMult: number;
+  /** tip multiplier inside tipFor() */
+  tipMult: number;
+  minItems: number;
+  maxItems: number;
+  /** walk speed multiplier (in/out) */
+  walkMult: number;
+}
+
+export const CUSTOMER_TYPE_DEFS: Record<CustomerType, CustomerTypeDef> = {
+  biasa: { id: 'biasa', label: 'Biasa', emoji: '🙂', patienceMult: 1, tipMult: 1, minItems: 1, maxItems: 2, walkMult: 1 },
+  buru: { id: 'buru', label: 'Buru-buru', emoji: '⚡', patienceMult: 0.65, tipMult: 1.5, minItems: 1, maxItems: 1, walkMult: 1.35 },
+  royal: { id: 'royal', label: 'Pelanggan Besar', emoji: '👑', patienceMult: 1.3, tipMult: 1.8, minItems: 2, maxItems: 3, walkMult: 0.8 },
+};
+export const CUSTOMER_TYPES: CustomerType[] = ['biasa', 'buru', 'royal'];
+
+export function customerTypeDef(type: CustomerType): CustomerTypeDef {
+  return CUSTOMER_TYPE_DEFS[type] ?? CUSTOMER_TYPE_DEFS.biasa;
+}
+
+/**
+ * Balanced deterministic roll from the shared RNG:
+ * normal → 60% biasa / 20% buru / 20% royal; during rush → 35% biasa / 45% buru / 20% royal.
+ */
+export function rollCustomerType(rng: () => number, rush = false): CustomerType {
+  const r = rng();
+  if (rush) return r < 0.45 ? 'buru' : r < 0.8 ? 'biasa' : 'royal';
+  return r < 0.2 ? 'buru' : r < 0.8 ? 'biasa' : 'royal';
+}
+
 export interface UpgradeDef {
   id: UpgradeId;
   name: string;
@@ -163,8 +201,9 @@ export function customersPerDay(state: GameState): number {
   return BASE_CUSTOMERS + (state.upgrades.customers ?? 0);
 }
 
-export function patienceMax(state: GameState): number {
-  return BASE_PATIENCE + (state.upgrades.patience ?? 0) * 6;
+export function patienceMax(state: GameState, type: CustomerType = 'biasa'): number {
+  const base = BASE_PATIENCE + (state.upgrades.patience ?? 0) * 6;
+  return Math.max(1, Math.round(base * customerTypeDef(type).patienceMult));
 }
 
 export function patiencePenalty(state: GameState): number {
@@ -182,10 +221,15 @@ export function cartTotal(cart: string[], state: GameState): number {
 
 // ------------------------------------------------------------------ orders
 
-/** Roll a 1–2 item order of distinct SKUs from the stocked range. */
-export function rollOrder(rng: () => number, state: GameState): string[] {
+/** Roll a distinct-SKU order sized by customer type (biasa 1–2, buru 1, royal 2–3). */
+export function rollOrder(rng: () => number, state: GameState, type: CustomerType = 'biasa'): string[] {
   const pool = stockedSkus(state).map((s) => s.id);
-  const count = rng() < 0.55 || pool.length < 2 ? 1 : 2;
+  const def = customerTypeDef(type);
+  let want: number;
+  if (def.minItems === def.maxItems) want = def.minItems;
+  else if (type === 'biasa') want = rng() < 0.55 ? 1 : 2;
+  else want = def.minItems + (rng() < 0.5 ? 0 : 1);
+  const count = Math.max(def.minItems, Math.min(def.maxItems, want, pool.length));
   const out: string[] = [];
   while (out.length < count && pool.length) {
     const i = Math.min(pool.length - 1, Math.floor(rng() * pool.length));
@@ -224,10 +268,11 @@ export function round500(v: number): number {
  * Tip for a correct serve: TIP_BASE * (1 + TIP_SPEED_BONUS * remaining patience fraction) * combo,
  * rounded to 500; a 2-item order still adds TIP_LARGE_ORDER on top. Item prices are untouched.
  */
-export function tipFor(patienceFrac: number, comboMult: number, itemCount: number): number {
+export function tipFor(patienceFrac: number, comboMult: number, itemCount: number, tipMult = 1): number {
   const frac = clamp01(patienceFrac);
   const mult = Number.isFinite(comboMult) ? Math.max(1, Math.min(MAX_COMBO_MULT, comboMult)) : 1;
-  const speed = TIP_BASE * (1 + TIP_SPEED_BONUS * frac) * mult;
+  const typeMult = Number.isFinite(tipMult) && tipMult > 0 ? tipMult : 1;
+  const speed = TIP_BASE * (1 + TIP_SPEED_BONUS * frac) * mult * typeMult;
   return Math.max(0, round500(speed)) + (itemCount >= 2 ? TIP_LARGE_ORDER : 0);
 }
 
@@ -245,6 +290,8 @@ export function resetCombo(state: GameState): void {
 export interface ServeOptions {
   /** remaining patience / max patience at the moment of serving (0..1); default 0 */
   patienceFrac?: number;
+  /** customer type (tip multiplier); default 'biasa' */
+  type?: CustomerType;
 }
 
 export type ServeResult =
@@ -268,7 +315,7 @@ export function serveCart(state: GameState, cart: string[], order: string[], opt
   const streak = Math.max(0, state.combo) + 1;
   const multiplier = comboMultiplier(streak);
   const base = cartTotal(cart, state);
-  const tip = tipFor(frac, multiplier, order.length);
+  const tip = tipFor(frac, multiplier, order.length, customerTypeDef(opts.type ?? 'biasa').tipMult);
   const payout = base + tip;
   const score = scoreFor(streak, frac);
   state.money += payout;

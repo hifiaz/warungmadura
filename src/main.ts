@@ -19,10 +19,12 @@ import {
   markTutorialSeen,
   newGame,
   nextDay,
+  customerTypeDef,
   patienceMax,
   patiencePenalty,
   remainingCustomers,
   resetCombo,
+  rollCustomerType,
   rollOrder,
   rupiah,
   serveCart,
@@ -30,9 +32,20 @@ import {
   stockedSkus,
   upgradeCost,
   writeSave,
+  type CustomerType,
   type GameState,
   type UpgradeId,
 } from './core/game';
+import {
+  clockRate,
+  createRushState,
+  maxActiveCustomers,
+  resetRush,
+  rushSpawnInterval,
+  shouldStartRush,
+  startRush,
+  tickRush,
+} from './core/rush';
 import {
   advanceTutorial,
   shouldShowTutorial,
@@ -75,6 +88,7 @@ app.innerHTML = `
     </div>
     <div class="cart" id="cart"></div>
   </div>
+  <div id="rush-banner" class="rush-banner" aria-hidden="true">JAM RAMAI!</div>
   <div id="toast" class="toast" role="status"></div>
   <div id="overlay" class="overlay" role="dialog" aria-modal="true" aria-label="Menu Warung Madura 3D" tabindex="-1"></div>
 `;
@@ -96,6 +110,8 @@ const hintEl = document.getElementById('hint') as HTMLElement;
 const hudTopEl = document.querySelector('.hud-top') as HTMLElement;
 const pauseBtn = document.getElementById('h-pause') as HTMLButtonElement;
 const camBtn = document.getElementById('h-cam') as HTMLButtonElement;
+const rushBannerEl = document.getElementById('rush-banner') as HTMLElement;
+const HINT_DEFAULT = hintEl.textContent ?? 'Tap barang di rak → tap pelanggan → SERAHKAN';
 
 function safeStorage(): Storage | null {
   try {
@@ -135,6 +151,24 @@ let toastTimer = 0;
 /** customer explicitly chosen with a tap (or the last SERAHKAN target) */
 let serveTargetId: number | null = null;
 let lastServeSig = '';
+const rush = createRushState();
+let spawnedToday = 0;
+const customerTypes = new Map<number, CustomerType>();
+let rushBannerTimer = 0;
+
+function refreshRushHud(): void {
+  hintEl.classList.toggle('rush', rush.active);
+  const text = rush.active ? '🔥 JAM RAMAI! — layani cepat' : HINT_DEFAULT;
+  if (hintEl.textContent !== text) hintEl.textContent = text;
+}
+
+function showRushBanner(): void {
+  rushBannerEl.classList.remove('show');
+  void rushBannerEl.offsetWidth;
+  rushBannerEl.classList.add('show');
+  window.clearTimeout(rushBannerTimer);
+  rushBannerTimer = window.setTimeout(() => rushBannerEl.classList.remove('show'), 2300);
+}
 
 function persist(): void {
   writeSave(storage, state, SAVE_KEY);
@@ -209,6 +243,7 @@ function updateHud(): void {
   lastComboShown = streak;
   hScoreVal.textContent = String(state.dailyScore);
   hBest.textContent = `BEST ${state.bestScore}`;
+  refreshRushHud();
 }
 
 /** The customer SERAHKAN will serve: last tapped customer, else the first waiting one. */
@@ -292,7 +327,7 @@ function selectTarget(id: number): void {
 }
 
 // customer patience tags (sabar per pelanggan di HUD)
-interface TagDom { el: HTMLDivElement; orderEl: HTMLElement; fill: HTMLElement; }
+interface TagDom { el: HTMLDivElement; kicker: HTMLElement; orderEl: HTMLElement; fill: HTMLElement; }
 const tagEls = new Map<number, TagDom>();
 const tmpV = new Vector3();
 function updateTags(): void {
@@ -308,16 +343,22 @@ function updateTags(): void {
     if (!tag) {
       const el = document.createElement('div');
       el.className = 'cust-tag';
-      el.innerHTML = '<span class="ctag-kicker">PESANAN</span><b class="ctag-order"></b><span class="ctag-bar"><i class="fill"></i></span>';
+      el.innerHTML = '<span class="ctag-kicker"></span><b class="ctag-order"></b><span class="ctag-bar"><i class="fill"></i></span>';
       tagsRoot.appendChild(el);
       tag = {
         el,
+        kicker: el.querySelector('.ctag-kicker') as HTMLElement,
         orderEl: el.querySelector('.ctag-order') as HTMLElement,
         fill: el.querySelector('.fill') as HTMLElement,
       };
       tagEls.set(c.id, tag);
     }
     tag.el.dataset.cust = String(c.id);
+    const typeDef = customerTypeDef(customerTypes.get(c.id) ?? 'biasa');
+    const kickerText = `${typeDef.emoji} ${typeDef.label.toUpperCase()}`;
+    if (tag.kicker.textContent !== kickerText) tag.kicker.textContent = kickerText;
+    tag.el.classList.toggle('t-buru', typeDef.id === 'buru');
+    tag.el.classList.toggle('t-royal', typeDef.id === 'royal');
     tag.el.classList.toggle('selected', !servedPay && target?.id === c.id);
     tag.el.classList.toggle('ok', servedPay);
     const left = [...cart];
@@ -679,20 +720,28 @@ function startDay(): void {
   remainingSpawns = remainingCustomers(state);
   spawnTimer = 0.6;
   nextCustomerId = 1;
+  resetRush(rush);
+  spawnedToday = 0;
+  customerTypes.clear();
+  rushBannerEl.classList.remove('show');
   running = true;
   renderCart();
   updateHud();
 }
 
-function spawnCustomer(): void {
+function spawnCustomer(forceType?: CustomerType): void {
   if (remainingSpawns <= 0) return;
   // a customer still paying at the counter still occupies its waiting slot
   const active = venue.customers.filter((c) => c.state !== 'leaving' || c.phase === 'pay').length;
-  if (active >= 2) return;
-  const order = rollOrder(rng, state);
-  venue.addCustomer(nextCustomerId++, order, patienceMax(state));
+  if (active >= maxActiveCustomers(rush)) return;
+  const type = forceType ?? rollCustomerType(rng, rush.active);
+  const order = rollOrder(rng, state, type);
+  const id = nextCustomerId++;
+  customerTypes.set(id, type);
+  venue.addCustomer(id, order, patienceMax(state, type), { speedMult: customerTypeDef(type).walkMult });
   remainingSpawns -= 1;
-  spawnTimer = 1.5;
+  spawnedToday += 1;
+  spawnTimer = rushSpawnInterval(rush);
 }
 
 function checkFlow(): void {
@@ -747,7 +796,7 @@ function submitTo(customerId: number): void {
   }
   const frac = view.maxPatience > 0 ? Math.max(0, Math.min(1, view.patience / view.maxPatience)) : 0;
   const payPos = venue.project(payAnchor(view));
-  const res = serveCart(state, cart, view.order, { patienceFrac: frac });
+  const res = serveCart(state, cart, view.order, { patienceFrac: frac, type: customerTypes.get(customerId) ?? 'biasa' });
   if (res.ok) {
     venue.serveCustomer(customerId);
     if (serveTargetId === customerId) serveTargetId = null;
@@ -871,13 +920,23 @@ function frame(now: number): void {
   lastT = now;
   const live = running && !overlayOpen;
   if (live) {
-    state.clock += dt;
+    state.clock += dt * clockRate(rush);
     clockAcc += dt;
     saveAcc += dt;
     const active = venue.customers.filter((c) => c.state !== 'leaving' || c.phase === 'pay').length;
-    if (remainingSpawns > 0 && active < 2) {
+    if (remainingSpawns > 0 && active < maxActiveCustomers(rush)) {
       spawnTimer -= dt;
       if (spawnTimer <= 0) spawnCustomer();
+    }
+    if (shouldStartRush(rush, spawnedToday, remainingSpawns)) {
+      startRush(rush);
+      playSfx('rush');
+      showRushBanner();
+      refreshRushHud();
+    }
+    if (rush.active && tickRush(rush, dt) === 'ended') {
+      refreshRushHud();
+      updateHud();
     }
     const timedOut = venue.update(dt);
     for (const c of venue.customers) {
@@ -943,6 +1002,10 @@ interface WarungDebug {
   venue: typeof venue;
   productPositions(): { id: string; x: number; y: number; visible: boolean }[];
   customerPos(id: number): { x: number; y: number; visible: boolean } | null;
+  rush(): { active: boolean; remaining: number; started: boolean };
+  spawnedToday(): number;
+  customerTypes(): Record<number, CustomerType>;
+  spawnCustomer(type?: CustomerType): void;
 }
 if (import.meta.env.DEV) {
   (window as unknown as { __warung: WarungDebug }).__warung = {
@@ -955,6 +1018,10 @@ if (import.meta.env.DEV) {
     audio: audioGateState,
     venue,
     productPositions: () => venue.productScreenPositions(),
+    rush: () => ({ ...rush }),
+    spawnedToday: () => spawnedToday,
+    customerTypes: () => Object.fromEntries(customerTypes),
+    spawnCustomer: (type?: CustomerType) => spawnCustomer(type),
     customerPos: (id: number) => {
       const c = venue.customer(id);
       if (!c) return null;
