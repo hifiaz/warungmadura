@@ -264,7 +264,7 @@ function updateTags(): void {
     tag.fill.classList.toggle('low', pct < 0.3);
     tag.fill.classList.toggle('mid', pct >= 0.3 && pct < 0.6);
 
-    tmpV.set(c.group.position.x, venue.camera.aspect < 1 ? 1.9 : 1.6, c.group.position.z);
+    tmpV.set(c.group.position.x, c.height + 0.14, c.group.position.z);
     const p = venue.project(tmpV);
     if (!p.visible) {
       tag.el.style.display = 'none';
@@ -558,7 +558,8 @@ function startDay(): void {
 
 function spawnCustomer(): void {
   if (remainingSpawns <= 0) return;
-  const active = venue.customers.filter((c) => c.state !== 'leaving').length;
+  // a customer still paying at the counter still occupies its waiting slot
+  const active = venue.customers.filter((c) => c.state !== 'leaving' || c.phase === 'pay').length;
   if (active >= 2) return;
   const order = rollOrder(rng, state);
   venue.addCustomer(nextCustomerId++, order, patienceMax(state));
@@ -665,11 +666,12 @@ let lastT = performance.now();
 function frame(now: number): void {
   const dt = Math.min(0.05, Math.max(0, (now - lastT) / 1000));
   lastT = now;
-  if (running && !overlayOpen) {
+  const live = running && !overlayOpen;
+  if (live) {
     state.clock += dt;
     clockAcc += dt;
     saveAcc += dt;
-    const active = venue.customers.filter((c) => c.state !== 'leaving').length;
+    const active = venue.customers.filter((c) => c.state !== 'leaving' || c.phase === 'pay').length;
     if (remainingSpawns > 0 && active < 2) {
       spawnTimer -= dt;
       if (spawnTimer <= 0) spawnCustomer();
@@ -689,6 +691,8 @@ function frame(now: number): void {
       persist();
     }
   }
+  // character animation always advances, with delta 0 while paused so poses freeze
+  venue.animate(live ? dt : 0);
   updateTags();
   venue.render();
   requestAnimationFrame(frame);

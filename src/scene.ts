@@ -2,7 +2,25 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { SKUS, skuById, type Sku } from './core/game';
+import {
+  FLEE_SPEED,
+  PHASE_CLIP,
+  WALK_IN_SPEED,
+  WALK_OUT_SPEED,
+  findClip,
+  isOneShotPhase,
+  nextCharacterPhase,
+  oneShotFallbackSeconds,
+  parseCustomerManifest,
+  pickCharacter,
+  walkTimeScale,
+  type CharacterClip,
+  type CharacterEvent,
+  type CharacterManifestEntry,
+  type CharacterPhase,
+} from './core/characters';
 import { isEffectivelyVisible, missingKitNodes } from './core/contract';
 import {
   KIT_PROP_FOOTPRINTS,
@@ -17,11 +35,20 @@ import {
 
 export type TapHit = { type: 'product'; id: string } | { type: 'customer'; id: number };
 
+export interface CustomerRig {
+  root: THREE.Object3D;
+  mixer: THREE.AnimationMixer;
+  actions: Partial<Record<CharacterClip, THREE.AnimationAction>>;
+  current: THREE.AnimationAction | null;
+  currentClip: CharacterClip | null;
+}
+
 export interface CustomerView {
   id: number;
   order: string[];
   patience: number;
   maxPatience: number;
+  /** gameplay state (patience runs only while 'waiting') */
   state: 'entering' | 'waiting' | 'leaving';
   group: THREE.Group;
   bubble: THREE.Sprite;
@@ -31,6 +58,14 @@ export interface CustomerView {
   expired: boolean;
   bodyColor: number;
   headPos: THREE.Vector3;
+  /** animation phase (pure state machine in core/characters) */
+  phase: CharacterPhase;
+  /** visual height in metres (HTML order tag anchor) */
+  height: number;
+  /** GLB character rig; undefined when the capsule placeholder is in use */
+  rig?: CustomerRig;
+  /** countdown when a one-shot clip is missing (capsule placeholder / clip absent) */
+  animTimer: number;
 }
 
 interface ProductNode {
@@ -52,6 +87,8 @@ export interface Venue {
   resize(width: number, height: number): void;
   render(): void;
   update(dt: number): number[];
+  /** advance character AnimationMixers (pass 0 while paused/menus) */
+  animate(dt: number): void;
   addCustomer(id: number, order: string[], patience: number): CustomerView;
   serveCustomer(id: number): void;
   fleeCustomer(id: number): void;
@@ -618,26 +655,184 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     if (tex) tex.needsUpdate = true;
   }
 
+  // --- customer character GLBs (customers.json + customer_m/f.glb) ---
+  interface CharacterAsset extends CharacterManifestEntry {
+    template?: THREE.Group;
+    clips?: THREE.AnimationClip[];
+    scale?: number;
+  }
+  const characterAssets: CharacterAsset[] = [];
+  let charactersRequested = false;
+
+  /** Lazy/non-blocking: customers keep the capsule placeholder until the GLBs are ready. */
+  function loadCustomerCharacters(): void {
+    if (charactersRequested) return;
+    charactersRequested = true;
+    void (async () => {
+      try {
+        const res = await fetch('assets/models/warung/customers.json');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const manifest = parseCustomerManifest(await res.json());
+        if (!manifest) throw new Error('manifest kosong/tidak valid');
+        for (const entry of manifest.characters) characterAssets.push({ ...entry });
+        const loader = new GLTFLoader();
+        await Promise.all(
+          characterAssets.map(async (asset) => {
+            try {
+              const gltf = await loader.loadAsync(`assets/models/warung/${asset.file}`);
+              const root = gltf.scene;
+              root.traverse((o) => {
+                const mesh = o as THREE.Mesh;
+                if (!mesh.isMesh) return;
+                mesh.castShadow = true;
+                mesh.receiveShadow = true;
+                for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+                  const mat = m as THREE.MeshStandardMaterial;
+                  if (mat.map) mat.map.anisotropy = 4;
+                }
+              });
+              const box = new THREE.Box3().setFromObject(root);
+              const measured = box.max.y - box.min.y;
+              asset.template = root as THREE.Group;
+              asset.clips = gltf.animations;
+              // scale authored mesh to the manifest height (no-op when already in metres)
+              asset.scale = measured > 0.3 && Number.isFinite(measured) ? asset.height_m / measured : 1;
+              console.info(`[warung] karakter ${asset.file} siap (${asset.height_m} m, ${gltf.animations.map((a) => a.name).join('/')})`);
+            } catch (err) {
+              console.info(`[warung] ${asset.file} gagal dimuat, pelanggan pakai kapsul:`, err);
+            }
+          }),
+        );
+      } catch (err) {
+        console.info('[warung] manifest karakter tidak terbaca, pelanggan pakai kapsul:', err);
+      }
+    })();
+  }
+  loadCustomerCharacters();
+
+  interface LoadedCharacter {
+    asset: CharacterAsset;
+    template: THREE.Group;
+    clips: THREE.AnimationClip[];
+  }
+  function loadedCharacters(): LoadedCharacter[] {
+    return characterAssets
+      .filter((a): a is CharacterAsset & { template: THREE.Group; clips: THREE.AnimationClip[] } => !!a.template && !!a.clips && a.clips.length > 0)
+      .map((asset) => ({ asset, template: asset.template, clips: asset.clips }));
+  }
+
+  /** Pick the waiting spot not reserved by another customer still at/heading to its slot. */
+  function freeSlot(): number {
+    const busy = new Set<number>();
+    for (const c of customers) {
+      if (c.phase === 'walk_out' || c.phase === 'done') continue;
+      busy.add(c.slot);
+    }
+    for (let i = 0; i < activeSlots.length; i++) if (!busy.has(i)) return i;
+    return 0;
+  }
+
+  function playCharacterClip(view: CustomerView, clip: CharacterClip, fade = 0.18): void {
+    const rig = view.rig;
+    if (!rig) return;
+    const next = rig.actions[clip];
+    if (!next) return;
+    const prev = rig.current;
+    if (prev === next && !isOneShotPhase(view.phase)) return;
+    next.reset();
+    next.enabled = true;
+    next.setEffectiveTimeScale(clip === 'walk' ? walkTimeScale(view.speed) : 1);
+    next.setEffectiveWeight(1);
+    if (clip === 'order' || clip === 'pay') {
+      next.setLoop(THREE.LoopOnce, 1);
+      next.clampWhenFinished = true;
+    } else {
+      next.setLoop(THREE.LoopRepeat, Infinity);
+      next.clampWhenFinished = false;
+    }
+    if (prev && prev !== next) next.crossFadeFrom(prev, fade, false);
+    else next.fadeIn(fade);
+    next.play();
+    rig.current = next;
+    rig.currentClip = clip;
+  }
+
+  /** Apply a pure state-machine event and start the matching animation / exit path. */
+  function transitionCustomer(view: CustomerView, event: CharacterEvent): void {
+    const next = nextCharacterPhase(view.phase, event);
+    if (next === view.phase) return;
+    view.phase = next;
+    if (next === 'done') return;
+    const clip = PHASE_CLIP[next];
+    if (view.rig && view.rig.actions[clip]) {
+      playCharacterClip(view, clip, next === 'order' || next === 'pay' ? 0.16 : 0.22);
+      view.animTimer = 0;
+    } else if (isOneShotPhase(next)) {
+      // capsule placeholder or a missing clip: hold the one-shot phase for its duration
+      view.animTimer = oneShotFallbackSeconds(next === 'order' ? 'order' : 'pay');
+    } else {
+      view.animTimer = 0;
+    }
+    if (next === 'walk_out') {
+      const from = view.group.position;
+      view.path =
+        from.z > 1.9
+          ? [new THREE.Vector3(DOOR_X, 0, 4.0)]
+          : exitPath(view.slot, activeSlots).map((p) => new THREE.Vector3(p.x, 0, p.z));
+      if (view.rig?.actions.walk) view.rig.actions.walk.setEffectiveTimeScale(walkTimeScale(view.speed));
+    }
+  }
+
   function addCustomer(id: number, order: string[], patience: number): CustomerView {
-    const slot = customers.filter((c) => c.state !== 'leaving').length % 2;
+    const slot = freeSlot();
     // waiting spots in front of the counter (contract: slot 0 = 1.7, 0, 0.9; slot 1 clear of stool_1)
     const sx = activeSlots[slot].x;
     const sz = activeSlots[slot].z;
     const group = new THREE.Group();
     group.name = `customer_${id}`;
     const color = CUSTOMER_COLORS[id % CUSTOMER_COLORS.length];
-    const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 0.75 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xd9a67c, roughness: 0.8 });
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.52, 4, 12), bodyMat);
-    body.position.y = 0.78;
-    body.castShadow = true;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.21, 16, 12), skinMat);
-    head.position.y = 1.46;
-    head.castShadow = true;
-    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.225, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), new THREE.MeshStandardMaterial({ color: 0x1c1612, roughness: 0.9 }));
-    hair.position.y = 1.5;
-    group.add(body, head, hair);
-    group.scale.setScalar(0.85);
+
+    const rigs = loadedCharacters();
+    let rig: CustomerRig | undefined;
+    let height = 1.46; // capsule placeholder visual height (m)
+    if (rigs.length) {
+      // deterministic per-id character pick (alternating m/f for the 2-entry manifest)
+      const picked = rigs[pickCharacter(id, rigs.length)];
+      const model = cloneSkeleton(picked.template) as THREE.Group;
+      model.scale.multiplyScalar(picked.asset.scale ?? 1);
+      const mixer = new THREE.AnimationMixer(model);
+      const actions: Partial<Record<CharacterClip, THREE.AnimationAction>> = {};
+      for (const name of ['idle', 'walk', 'order', 'pay'] as CharacterClip[]) {
+        const clip = findClip(picked.clips, name);
+        if (!clip) continue;
+        const action = mixer.clipAction(clip);
+        if (name === 'order' || name === 'pay') {
+          action.setLoop(THREE.LoopOnce, 1);
+          action.clampWhenFinished = true;
+        }
+        actions[name] = action;
+      }
+      rig = { root: model, mixer, actions, current: null, currentClip: null };
+      height = picked.asset.height_m;
+      group.add(model);
+    } else {
+      // capsule placeholder until the GLBs finish loading (or if loading fails)
+      const bodyMat = new THREE.MeshStandardMaterial({ color, roughness: 0.75 });
+      const skinMat = new THREE.MeshStandardMaterial({ color: 0xd9a67c, roughness: 0.8 });
+      const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.52, 4, 12), bodyMat);
+      body.position.y = 0.78;
+      body.castShadow = true;
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.21, 16, 12), skinMat);
+      head.position.y = 1.46;
+      head.castShadow = true;
+      const hair = new THREE.Mesh(
+        new THREE.SphereGeometry(0.225, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.55),
+        new THREE.MeshStandardMaterial({ color: 0x1c1612, roughness: 0.9 }),
+      );
+      hair.position.y = 1.5;
+      group.add(body, head, hair);
+      group.scale.setScalar(0.85);
+    }
     group.position.set(DOOR_X, 0, 3.2); // outside, enters through the door at x ≈ 2.35
     scene.add(group);
 
@@ -659,11 +854,23 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       bubble,
       slot,
       path: entryPath(slot, activeSlots).map((p) => new THREE.Vector3(p.x, 0, p.z)),
-      speed: 1.55,
+      speed: WALK_IN_SPEED,
       expired: false,
       bodyColor: color,
-      headPos: new THREE.Vector3(sx, 1.5, sz),
+      headPos: new THREE.Vector3(sx, height, sz),
+      phase: 'walk_in',
+      height,
+      rig,
+      animTimer: 0,
     };
+    if (rig) {
+      const r = rig;
+      r.mixer.addEventListener('finished', (e) => {
+        if (view.phase === 'order' && e.action === r.actions.order) transitionCustomer(view, 'orderDone');
+        else if (view.phase === 'pay' && e.action === r.actions.pay) transitionCustomer(view, 'payDone');
+      });
+      playCharacterClip(view, 'walk', 0.12);
+    }
     drawBubble(view);
     bubble.visible = true;
     customers.push(view);
@@ -675,12 +882,9 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     if (!view || view.state === 'leaving') return;
     view.state = 'leaving';
     view.bubble.visible = false;
-    const from = view.group.position.clone();
-    view.path =
-      from.z > 1.9
-        ? [new THREE.Vector3(DOOR_X, 0, 4.0)]
-        : exitPath(view.slot, activeSlots).map((p) => new THREE.Vector3(p.x, 0, p.z));
-    view.speed = fast ? 2.6 : 1.7;
+    // served: play the pay one-shot first, then walk out on payDone; fleeing skips pay
+    view.speed = fast ? FLEE_SPEED : WALK_OUT_SPEED;
+    transitionCustomer(view, fast ? 'fled' : 'served');
   }
 
   function removeCustomer(id: number): void {
@@ -691,13 +895,19 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     const tex = view.bubble.material.map;
     tex?.dispose();
     view.bubble.material.dispose();
-    view.group.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (mesh.isMesh) {
-        mesh.geometry.dispose();
-        (mesh.material as THREE.Material).dispose();
-      }
-    });
+    if (view.rig) {
+      // skeleton clones share geometry/materials with the loaded template: do not dispose them
+      view.rig.mixer.stopAllAction();
+      view.rig.mixer.uncacheRoot(view.rig.root);
+    } else {
+      view.group.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (mesh.isMesh) {
+          mesh.geometry.dispose();
+          (mesh.material as THREE.Material).dispose();
+        }
+      });
+    }
     customers.splice(i, 1);
   }
 
@@ -705,7 +915,7 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     const timedOut: number[] = [];
     for (const c of [...customers]) {
       const pos = c.group.position;
-      if (c.state !== 'waiting') {
+      if (c.phase === 'walk_in' || c.phase === 'walk_out') {
         while (c.path.length) {
           const target = c.path[0];
           const dx = target.x - pos.x;
@@ -725,18 +935,24 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
           const target = c.path[0];
           const ang = Math.atan2(target.x - pos.x, target.z - pos.z);
           c.group.rotation.y += (ang - c.group.rotation.y) * Math.min(1, dt * 8);
+        } else if (c.phase === 'walk_in') {
+          c.state = 'waiting'; // patience starts once the customer is at the counter slot
+          c.group.rotation.y = 0; // face the camera / player (+Z)
+          c.headPos.set(pos.x, c.height, pos.z);
+          transitionCustomer(c, 'arrived');
+        } else {
+          transitionCustomer(c, 'exited');
+          // transitionCustomer mutates the phase to 'done'
+          if ((c.phase as CharacterPhase) === 'done') removeCustomer(c.id);
+          continue;
         }
-        if (!c.path.length) {
-          if (c.state === 'entering') {
-            c.state = 'waiting';
-            c.group.rotation.y = 0; // face the camera / player (+Z)
-            c.headPos.set(pos.x, 1.5, pos.z);
-          } else if (c.state === 'leaving') {
-            removeCustomer(c.id);
-            continue;
-          }
-        }
-      } else {
+      } else if (c.animTimer > 0) {
+        // capsule placeholder / missing one-shot clip: timed transition
+        c.animTimer = Math.max(0, c.animTimer - dt);
+        if (c.animTimer === 0) transitionCustomer(c, c.phase === 'order' ? 'orderDone' : 'payDone');
+      }
+
+      if (c.state === 'waiting') {
         c.patience = Math.max(0, c.patience - dt);
         if (c.patience <= 0 && !c.expired) {
           c.expired = true;
@@ -745,6 +961,19 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       }
     }
     return timedOut;
+  }
+
+  /** Advance all character AnimationMixers by dt (main passes 0 while paused/menus are open). */
+  function animate(dt: number): void {
+    for (const c of customers) {
+      const rig = c.rig;
+      if (!rig) continue;
+      if (c.phase === 'walk_in' || c.phase === 'walk_out') {
+        const walk = rig.actions.walk;
+        if (walk) walk.setEffectiveTimeScale(walkTimeScale(c.speed));
+      }
+      rig.mixer.update(dt);
+    }
   }
 
   // ---------------------------------------------------------------- picking
@@ -881,6 +1110,7 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       renderer.render(scene, camera);
     },
     update,
+    animate,
     addCustomer,
     serveCustomer(id: number) {
       leaveCustomer(id, false);
