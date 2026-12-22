@@ -22,6 +22,7 @@ import {
   patienceMax,
   patiencePenalty,
   remainingCustomers,
+  resetCombo,
   rollOrder,
   rupiah,
   serveCart,
@@ -49,6 +50,7 @@ import {
 } from './core/pause';
 import { layoutOrderTags } from './core/tags';
 import { addToCart, serveDiff, serveDiffText, takenFrom } from './core/serve';
+import { getSfxVolume, loadSfxPreference, playSfx, toggleSfx } from './core/sfx';
 
 const app = document.getElementById('app')!;
 app.innerHTML = `
@@ -63,6 +65,8 @@ app.innerHTML = `
           <div class="pill money" id="h-money">Rp0</div>
           <div class="pill hearts" id="h-hearts">❤❤❤</div>
           <div class="pill target" id="h-target" aria-label="Pelanggan dilayani"><span class="t-lbl">Pelanggan</span><b id="h-target-val">0/3</b></div>
+          <div class="pill combo" id="h-combo" hidden>COMBO x2</div>
+          <div class="pill score" id="h-score" aria-label="Skor hari ini">SKOR <b id="h-score-val">0</b><em class="best" id="h-best">BEST 0</em></div>
         </div>
         <button class="btn pause-btn" id="h-pause" type="button" aria-label="Jeda permainan" title="Jeda">⏸</button>
         <button class="btn pause-btn cam-btn" id="h-cam" type="button" aria-label="Reset kamera" title="Reset kamera">⟲</button>
@@ -85,6 +89,9 @@ const hClock = document.getElementById('h-clock') as HTMLElement;
 const hMoney = document.getElementById('h-money') as HTMLElement;
 const hHearts = document.getElementById('h-hearts') as HTMLElement;
 const hTargetVal = document.getElementById('h-target-val') as HTMLElement;
+const hCombo = document.getElementById('h-combo') as HTMLElement;
+const hScoreVal = document.getElementById('h-score-val') as HTMLElement;
+const hBest = document.getElementById('h-best') as HTMLElement;
 const hintEl = document.getElementById('hint') as HTMLElement;
 const hudTopEl = document.querySelector('.hud-top') as HTMLElement;
 const pauseBtn = document.getElementById('h-pause') as HTMLButtonElement;
@@ -99,6 +106,7 @@ function safeStorage(): Storage | null {
 }
 const storage = safeStorage();
 let state: GameState = loadSave(storage, SAVE_KEY) ?? newGame();
+loadSfxPreference(storage);
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -139,11 +147,26 @@ function toast(msg: string, ms = 2200): void {
   toastTimer = window.setTimeout(() => toastEl.classList.remove('show'), ms);
 }
 
-function haptic(pattern: number | number[] = 15): void {
+function haptic(pattern: number | number[] = 15, style?: 'light' | 'medium' | 'heavy'): void {
   try {
-    navigator.vibrate?.(pattern);
+    if (typeof navigator.vibrate === 'function') {
+      navigator.vibrate(pattern);
+      return;
+    }
   } catch {
     /* vibration unsupported */
+  }
+  // optional native Capacitor Haptics plugin (only when present in the shell)
+  if (!style) return;
+  try {
+    const h = (window as unknown as {
+      Capacitor?: { Plugins?: { Haptics?: { impact?: (o: { style: string }) => Promise<void> } } };
+    }).Capacitor?.Plugins?.Haptics;
+    if (h?.impact) {
+      void h.impact({ style: style[0].toUpperCase() + style.slice(1) }).catch(() => {});
+    }
+  } catch {
+    /* haptics unsupported */
   }
 }
 
@@ -167,12 +190,25 @@ window.visualViewport?.addEventListener('resize', resize);
 window.addEventListener('pointerdown', () => { ensureAudioContext(); }, { once: true, passive: true });
 
 // ---------------------------------------------------------------- HUD
+let lastComboShown = 0;
 function updateHud(): void {
   hDay.textContent = String(state.day);
   hClock.textContent = clockLabel(state.clock);
   hMoney.textContent = rupiah(state.money);
   hHearts.textContent = '❤'.repeat(state.hearts) + '♡'.repeat(Math.max(0, MAX_HEARTS - state.hearts));
   hTargetVal.textContent = `${state.servedToday + state.lostToday}/${state.dayCustomers}`;
+  const streak = Math.max(0, state.combo);
+  const showCombo = streak >= 2;
+  hCombo.hidden = !showCombo;
+  if (showCombo) hCombo.textContent = `COMBO x${streak}`;
+  if (showCombo && streak > lastComboShown) {
+    hCombo.classList.remove('pulse');
+    void hCombo.offsetWidth;
+    hCombo.classList.add('pulse');
+  }
+  lastComboShown = streak;
+  hScoreVal.textContent = String(state.dailyScore);
+  hBest.textContent = `BEST ${state.bestScore}`;
 }
 
 /** The customer SERAHKAN will serve: last tapped customer, else the first waiting one. */
@@ -251,7 +287,7 @@ function selectTarget(id: number): void {
   serveTargetId = id;
   lastServeSig = ''; // force cart/diff/highlight refresh
   renderCart();
-  haptic(12);
+  haptic(12, 'light');
   toast(`Target: ${c.order.map(skuName).join(' + ')} — kumpulkan lalu tap SERAHKAN`, 1500);
 }
 
@@ -264,7 +300,9 @@ function updateTags(): void {
   const seen = new Set<number>();
   const anchors: { id: number; anchorX: number; anchorY: number; width: number; height: number }[] = [];
   for (const c of venue.customers) {
-    if (c.state !== 'waiting' || overlayOpen) continue;
+    if (overlayOpen) continue;
+    const servedPay = c.state === 'leaving' && c.phase === 'pay';
+    if (c.state !== 'waiting' && !servedPay) continue;
     seen.add(c.id);
     let tag = tagEls.get(c.id);
     if (!tag) {
@@ -280,12 +318,13 @@ function updateTags(): void {
       tagEls.set(c.id, tag);
     }
     tag.el.dataset.cust = String(c.id);
-    tag.el.classList.toggle('selected', target?.id === c.id);
+    tag.el.classList.toggle('selected', !servedPay && target?.id === c.id);
+    tag.el.classList.toggle('ok', servedPay);
     const left = [...cart];
     const parts = c.order.map((id) => {
       const idx = left.indexOf(id);
-      const done = idx >= 0;
-      if (done) left.splice(idx, 1);
+      const done = servedPay || idx >= 0;
+      if (!servedPay && idx >= 0) left.splice(idx, 1);
       return `<span class="oi${done ? ' done' : ''}">${done ? '✓' : '•'} ${skuName(id)}</span>`;
     });
     const orderHtml = parts.join(' ');
@@ -377,6 +416,7 @@ function renderPauseCard(): void {
     <h2>Warung tutup sebentar…</h2>
     <p>Jam ${clockLabel(state.clock)} · ${rupiah(state.money)} · pelanggan ${state.servedToday + state.lostToday}/${state.dayCustomers}</p>
     <button type="button" class="btn primary big" data-pause="resume">▶ RESUME</button>
+    <button type="button" class="btn ghost" data-sfx="toggle">${getSfxVolume() > 0 ? '🔊 SFX: ON' : '🔇 SFX: OFF'}</button>
     <button type="button" class="btn ghost ${pending === 'restart' ? 'confirm' : ''}" data-pause="restart">${pauseActionLabel(pauseState, 'restart')}</button>
     <button type="button" class="btn ghost danger ${pending === 'quit' ? 'confirm' : ''}" data-pause="quit">${pauseActionLabel(pauseState, 'quit')}</button>
   </div>`;
@@ -446,6 +486,7 @@ function showStart(): void {
       <li><b>Tap barang di rak</b> untuk memasukkannya ke keranjang.</li>
       <li><b>Tap pelanggan</b> (atau tombol <b>SERAHKAN</b>) untuk menyerahkan pesanan yang cocok.</li>
       <li>Pesanan cocok = dibayar + tip. Salah atau lebih = sabar pelanggan turun.</li>
+      <li><b>CePET</b> &amp; berturut-turut = tip lebih besar, <b>COMBO</b> naik (maks x3), skor harian bertambah.</li>
       <li>Sabar habis = pelanggan kabur, −1 hati. 3 hati habis = game over.</li>
       <li>Setelah semua pelanggan hari itu, belanja upgrade lalu buka hari berikutnya.</li>
     </ul>
@@ -468,9 +509,13 @@ function upgradeRows(): string {
 }
 
 function summaryGridHtml(): string {
+  const maxCombo = Math.max(0, state.maxComboToday);
   return `
       <div><span>Pendapatan hari ini</span><b>${rupiah(state.earnedToday)}</b></div>
       <div><span>Pelanggan dilayani</span><b>${state.servedToday}/${state.dayCustomers}</b></div>
+      <div><span>Skor hari ini</span><b>${state.dailyScore}</b></div>
+      <div><span>Combo maks</span><b>${maxCombo >= 2 ? `x${maxCombo}` : '—'}</b></div>
+      <div><span>BEST</span><b>${state.bestScore}</b></div>
       <div><span>Uang di laci</span><b>${rupiah(state.money)}</b></div>
       <div><span>Hati tersisa</span><b>${'❤'.repeat(state.hearts) || '—'}</b></div>`;
 }
@@ -485,6 +530,7 @@ function showSummary(): void {
     <div class="upg-list">${upgradeRows()}</div>
     <button type="button" class="btn primary big" data-ov="next-day">BUKA HARI ${state.day + 1} →</button>
   </div>`);
+  playSfx('dayDone');
 }
 
 function showGameOver(): void {
@@ -497,6 +543,7 @@ function showGameOver(): void {
     <div class="sum-grid">
       <div><span>Total pelanggan dilayani</span><b>${state.servedTotal}</b></div>
       <div><span>Hari terbaik</span><b>Hari ${state.bestDay}</b></div>
+      <div><span>BEST skor</span><b>${state.bestScore}</b></div>
       <div><span>Pendapatan hari ini</span><b>${rupiah(state.earnedToday)}</b></div>
       <div><span>Uang di laci</span><b>${rupiah(state.money)}</b></div>
     </div>
@@ -505,6 +552,14 @@ function showGameOver(): void {
 }
 
 overlayEl.addEventListener('click', (e) => {
+  const sfxAct = (e.target as HTMLElement).closest('[data-sfx]') as HTMLElement | null;
+  if (sfxAct) {
+    if (!paused) return;
+    const on = toggleSfx(storage);
+    if (on) playSfx('pick');
+    renderPauseCard();
+    return;
+  }
   const pauseAct = (e.target as HTMLElement).closest('[data-pause]') as HTMLElement | null;
   if (pauseAct) {
     if (!paused) return;
@@ -523,7 +578,7 @@ overlayEl.addEventListener('click', (e) => {
       closePauseMenu();
     } else if (res === 'restart') {
       // new run from Hari 1 (best day + onboarding flag preserved)
-      state = newGame(state.bestDay, true);
+      state = newGame(state.bestDay, true, state.bestScore);
       closePauseMenu();
       venue.setStocked(stockedSkus(state).length);
       persist();
@@ -585,7 +640,7 @@ overlayEl.addEventListener('click', (e) => {
       startDay();
     }
   } else if (act === 'reset') {
-    state = newGame(state.bestDay, state.tutorialSeen);
+    state = newGame(state.bestDay, state.tutorialSeen, state.bestScore);
     venue.setStocked(stockedSkus(state).length);
     persist();
     if (shouldShowTutorial(state)) showTutorial();
@@ -603,7 +658,7 @@ overlayEl.addEventListener('click', (e) => {
       startDay();
     }
   } else if (act === 'restart') {
-    state = newGame(Math.max(state.bestDay, state.day), state.tutorialSeen);
+    state = newGame(Math.max(state.bestDay, state.day), state.tutorialSeen, state.bestScore);
     venue.setStocked(stockedSkus(state).length);
     persist();
     if (shouldShowTutorial(state)) showTutorial();
@@ -615,8 +670,10 @@ overlayEl.addEventListener('click', (e) => {
 });
 
 // ---------------------------------------------------------------- day flow
+const enterNotified = new Set<number>();
 function startDay(): void {
   venue.clearCustomers();
+  enterNotified.clear();
   cart = [];
   serveTargetId = null;
   remainingSpawns = remainingCustomers(state);
@@ -679,22 +736,84 @@ function submitTo(customerId: number): void {
   // Never punish a mismatch here: keep the cart, keep patience, explain the gap.
   const diff = serveDiff(cart, view.order);
   if (!diff.ok) {
-    haptic([18, 40, 18]);
+    resetCombo(state);
+    persist();
+    updateHud();
+    flashTag(customerId, 'bad');
+    playSfx('wrong');
+    haptic([30, 40, 30, 40, 60]);
     toast(`Belum cocok — ${serveDiffText(diff, skuName)}`, 2100);
     return;
   }
-  const res = serveCart(state, cart, view.order);
+  const frac = view.maxPatience > 0 ? Math.max(0, Math.min(1, view.patience / view.maxPatience)) : 0;
+  const payPos = venue.project(payAnchor(view));
+  const res = serveCart(state, cart, view.order, { patienceFrac: frac });
   if (res.ok) {
     venue.serveCustomer(customerId);
     if (serveTargetId === customerId) serveTargetId = null;
     cart = [];
     renderCart();
-    haptic(25);
-    toast(`Lunas! +${rupiah(res.payout)} (termasuk tip ${rupiah(res.tip)})`, 2000);
+    haptic(45, 'medium');
+    playSfx('serve');
+    playSfx('coin');
+    if (res.combo >= 2) playSfx('combo');
+    spawnPayFx(payPos, res.payout, res.combo, res.multiplier);
+    const comboNote = res.combo >= 2 ? ` · COMBO x${res.combo} (tip x${res.multiplier})` : '';
+    toast(`Lunas! +${rupiah(res.payout)} · skor +${res.score}${comboNote}`, 2200);
     persist();
     updateHud();
     checkFlow();
   }
+}
+
+function payAnchor(c: CustomerView): Vector3 {
+  return new Vector3(c.group.position.x, c.height + 0.32, c.group.position.z);
+}
+
+function flashTag(id: number, cls: 'bad'): void {
+  const tag = tagEls.get(id);
+  if (!tag) return;
+  tag.el.classList.remove(cls);
+  void tag.el.offsetWidth;
+  tag.el.classList.add(cls);
+  window.setTimeout(() => tag.el.classList.remove(cls), 450);
+}
+
+/** Floating "+Rp… · COMBO!" above the served customer + a few coins flying to the wallet pill. */
+function spawnPayFx(pos: { x: number; y: number; visible: boolean }, payout: number, combo: number, multiplier: number): void {
+  if (!pos.visible) return;
+  const x = pos.x;
+  const y = pos.y;
+  const txt = document.createElement('div');
+  txt.className = 'float-pay';
+  const multTxt = multiplier > 1 ? `x${combo} COMBO!` : '';
+  txt.textContent = `+${rupiah(payout)}${multTxt ? ` · ${multTxt}` : ''}`;
+  txt.style.left = `${x}px`;
+  txt.style.top = `${y}px`;
+  tagsRoot.appendChild(txt);
+  window.setTimeout(() => txt.remove(), 1250);
+  const mr = hMoney.getBoundingClientRect();
+  for (let i = 0; i < 3; i++) {
+    const coin = document.createElement('span');
+    coin.className = 'coin-fly';
+    coin.style.left = `${x}px`;
+    coin.style.top = `${y}px`;
+    tagsRoot.appendChild(coin);
+    const dx = mr.left + mr.width / 2 - x + (i - 1) * 10;
+    const dy = mr.top + mr.height / 2 - y;
+    const anim = coin.animate(
+      [
+        { transform: 'translate(-50%, -50%) scale(0.6)', opacity: 1 },
+        { transform: `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(0.45)`, opacity: 0 },
+      ],
+      { duration: 620, delay: i * 70, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'forwards' },
+    );
+    anim.onfinish = () => coin.remove();
+    window.setTimeout(() => coin.remove(), 1200);
+  }
+  hMoney.classList.remove('pop');
+  void hMoney.offsetWidth;
+  hMoney.classList.add('pop');
 }
 
 function onTap(hit: TapHit | null): void {
@@ -716,7 +835,8 @@ function onTap(hit: TapHit | null): void {
     }
     cart = added.cart;
     renderCart();
-    haptic(10);
+    haptic(10, 'light');
+    playSfx('pick');
     toast(`+ ${sku.name}`, 900);
   } else {
     // tapping a customer only SELECTS the serve target (never submits directly)
@@ -760,6 +880,12 @@ function frame(now: number): void {
       if (spawnTimer <= 0) spawnCustomer();
     }
     const timedOut = venue.update(dt);
+    for (const c of venue.customers) {
+      if (c.state === 'waiting' && !enterNotified.has(c.id)) {
+        enterNotified.add(c.id);
+        playSfx('enter');
+      }
+    }
     for (const id of timedOut) {
       if (!running) break;
       handleTimeout(id);

@@ -5,7 +5,7 @@
  * patience → patience runs out (or customer flees) costs one heart. After
  * N customers the day ends with money + upgrade shop; 3 hearts lost = game over.
  */
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
 export const SAVE_KEY = 'warungmadura3d.save';
 export const MAX_HEARTS = 3;
 export const START_MONEY = 0;
@@ -76,6 +76,14 @@ export interface GameState {
   upgrades: Upgrades;
   /** first-run tutorial already shown/completed (migrated from older saves as false) */
   tutorialSeen: boolean;
+  /** consecutive correct serves (0 = no streak, 1 = first in a row) */
+  combo: number;
+  /** best streak reached today (summary) */
+  maxComboToday: number;
+  /** score earned today (reset each day) */
+  dailyScore: number;
+  /** highest daily score ever reached on this save */
+  bestScore: number;
 }
 
 export const BASE_STOCKED = 6;
@@ -85,8 +93,16 @@ export const MAX_CUSTOMERS_PER_DAY = BASE_CUSTOMERS + (UPGRADES.find((u) => u.id
 export const BASE_PATIENCE = 18; // seconds
 export const TIP_BASE = 500;
 export const TIP_LARGE_ORDER = 500;
+/** Speed tip weight: fraction of remaining patience that adds up to 60% of TIP_BASE. */
+export const TIP_SPEED_BONUS = 0.6;
+/** Combo multiplier ladder by streak length (max x3). */
+export const COMBO_LADDER: readonly number[] = [1, 1.25, 1.5, 2, 2.5, 3];
+export const MAX_COMBO_MULT = 3;
+export const SCORE_BASE = 100;
+export const SCORE_COMBO_STEP = 50;
+export const SCORE_SPEED_MAX = 80;
 
-export function newGame(preservedBestDay = 0, tutorialSeen = false): GameState {
+export function newGame(preservedBestDay = 0, tutorialSeen = false, preservedBestScore = 0): GameState {
   return {
     version: SAVE_VERSION,
     money: START_MONEY,
@@ -101,6 +117,10 @@ export function newGame(preservedBestDay = 0, tutorialSeen = false): GameState {
     bestDay: Math.max(1, Math.floor(preservedBestDay) || 0),
     upgrades: { shelf: 0, customers: 0, patience: 0, price: 0 },
     tutorialSeen: tutorialSeen === true,
+    combo: 0,
+    maxComboToday: 0,
+    dailyScore: 0,
+    bestScore: Math.max(0, Math.floor(preservedBestScore) || 0),
   };
 }
 
@@ -182,28 +202,91 @@ export function sameItems(cart: string[], order: string[]): boolean {
   return a.every((v, i) => v === b[i]);
 }
 
+// ------------------------------------------------------------------ juice: combo, speed tip, score
+
+function clamp01(v: number): number {
+  return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+}
+
+/** Combo multiplier for a streak length (1st serve x1, 2nd x1.25 … capped at x3). */
+export function comboMultiplier(streak: number): number {
+  const n = Number.isFinite(streak) ? Math.max(1, Math.floor(streak)) : 1;
+  return COMBO_LADDER[Math.min(COMBO_LADDER.length - 1, n - 1)] ?? MAX_COMBO_MULT;
+}
+
+/** Round to the nearest 500 rupiah (tips stay on tidy denominations). */
+export function round500(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return Math.round(v / 500) * 500;
+}
+
+/**
+ * Tip for a correct serve: TIP_BASE * (1 + TIP_SPEED_BONUS * remaining patience fraction) * combo,
+ * rounded to 500; a 2-item order still adds TIP_LARGE_ORDER on top. Item prices are untouched.
+ */
+export function tipFor(patienceFrac: number, comboMult: number, itemCount: number): number {
+  const frac = clamp01(patienceFrac);
+  const mult = Number.isFinite(comboMult) ? Math.max(1, Math.min(MAX_COMBO_MULT, comboMult)) : 1;
+  const speed = TIP_BASE * (1 + TIP_SPEED_BONUS * frac) * mult;
+  return Math.max(0, round500(speed)) + (itemCount >= 2 ? TIP_LARGE_ORDER : 0);
+}
+
+/** Points for one served customer: 100 + 50*(combo-1) + round(80 * remaining patience fraction). */
+export function scoreFor(streak: number, patienceFrac: number): number {
+  const level = Number.isFinite(streak) ? Math.max(1, Math.floor(streak)) : 1;
+  return SCORE_BASE + SCORE_COMBO_STEP * (level - 1) + Math.round(SCORE_SPEED_MAX * clamp01(patienceFrac));
+}
+
+/** Break the streak: mismatch or a fleeing customer returns the combo to x1. */
+export function resetCombo(state: GameState): void {
+  state.combo = 0;
+}
+
+export interface ServeOptions {
+  /** remaining patience / max patience at the moment of serving (0..1); default 0 */
+  patienceFrac?: number;
+}
+
 export type ServeResult =
-  | { ok: true; base: number; tip: number; payout: number }
+  | {
+      ok: true;
+      base: number;
+      tip: number;
+      payout: number;
+      combo: number;
+      multiplier: number;
+      score: number;
+      dailyScore: number;
+    }
   | { ok: false; reason: 'empty' | 'wrong' };
 
 /** Hand the cart to a customer. Mutates state on success only. */
-export function serveCart(state: GameState, cart: string[], order: string[]): ServeResult {
+export function serveCart(state: GameState, cart: string[], order: string[], opts: ServeOptions = {}): ServeResult {
   if (!cart.length) return { ok: false, reason: 'empty' };
   if (!sameItems(cart, order)) return { ok: false, reason: 'wrong' };
+  const frac = clamp01(opts.patienceFrac ?? 0);
+  const streak = Math.max(0, state.combo) + 1;
+  const multiplier = comboMultiplier(streak);
   const base = cartTotal(cart, state);
-  const tip = TIP_BASE + (order.length >= 2 ? TIP_LARGE_ORDER : 0);
+  const tip = tipFor(frac, multiplier, order.length);
   const payout = base + tip;
+  const score = scoreFor(streak, frac);
   state.money += payout;
   state.earnedToday += payout;
   state.servedToday += 1;
   state.servedTotal += 1;
-  return { ok: true, base, tip, payout };
+  state.combo = streak;
+  state.maxComboToday = Math.max(state.maxComboToday, streak);
+  state.dailyScore += score;
+  state.bestScore = Math.max(state.bestScore, state.dailyScore);
+  return { ok: true, base, tip, payout, combo: streak, multiplier, score, dailyScore: state.dailyScore };
 }
 
-/** A customer gave up / ran off: one heart, one lost customer today. */
+/** A customer gave up / ran off: one heart, one lost customer today, combo reset. */
 export function loseCustomer(state: GameState): void {
   state.lostToday += 1;
   state.hearts = Math.max(0, state.hearts - 1);
+  resetCombo(state);
 }
 
 export function remainingCustomers(state: GameState): number {
@@ -227,6 +310,9 @@ export function nextDay(state: GameState): void {
   state.lostToday = 0;
   state.dayCustomers = customersPerDay(state);
   state.earnedToday = 0;
+  state.combo = 0;
+  state.maxComboToday = 0;
+  state.dailyScore = 0;
 }
 
 export function clockLabel(clockSeconds: number): string {
@@ -263,6 +349,7 @@ export function migrateSave(raw: unknown): GameState {
   const servedToday = finiteInt(r.servedToday, 0, 0);
   const lostToday = finiteInt(r.lostToday, 0, 0);
   const defaultDayCustomers = BASE_CUSTOMERS + upgrades.customers;
+  const dailyScore = finiteInt(r.dailyScore, 0, 0);
   return {
     version: SAVE_VERSION,
     money: finiteInt(r.money, 0, 0),
@@ -284,6 +371,11 @@ export function migrateSave(raw: unknown): GameState {
     upgrades,
     // older saves (v0/v1) had no tutorial flag: show the onboarding once
     tutorialSeen: r.tutorialSeen === true,
+    // v3 juice fields: older saves simply start with no streak / score
+    combo: finiteInt(r.combo, 0, 0, 9999),
+    maxComboToday: finiteInt(r.maxComboToday, 0, 0, 9999),
+    dailyScore,
+    bestScore: Math.max(dailyScore, finiteInt(r.bestScore, 0, 0)),
   };
 }
 

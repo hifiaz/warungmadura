@@ -30,6 +30,12 @@ export function ensureAudioContext(): AudioContext | null {
   }
 }
 
+/** Existing game AudioContext (never creates one); null before the first gesture. */
+export function currentAudioContext(): AudioContext | null {
+  for (const ctx of contexts) return ctx;
+  return null;
+}
+
 export function audioGateState(): { contexts: number; states: string[]; pausedMedia: number } {
   return {
     contexts: contexts.size,

@@ -57,15 +57,15 @@ describe('onboarding content + progress', () => {
   });
 });
 
-describe('tutorial flag in the save (v2 + migration)', () => {
+describe('tutorial flag in the save (v2+ + migration)', () => {
   it('new games start with tutorialSeen=false; markTutorialSeen persists', () => {
     const st = newGame();
     expect(st.tutorialSeen).toBe(false);
-    expect(SAVE_VERSION).toBe(2);
+    expect(SAVE_VERSION).toBe(3);
     const store = memStorage();
     markTutorialSeen(st);
     store.setItem('k', serializeSave(st));
-    expect(JSON.parse(store.data.k).version).toBe(2);
+    expect(JSON.parse(store.data.k).version).toBe(SAVE_VERSION);
     const loaded = loadSave(store, 'k')!;
     expect(loaded.tutorialSeen).toBe(true);
     expect(loaded).toEqual(st);

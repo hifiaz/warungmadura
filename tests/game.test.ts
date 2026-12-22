@@ -107,7 +107,7 @@ describe('serving, payment, tips and patience penalties', () => {
     const st = newGame();
     const order = ['air', 'mie']; // 5000 + 3500 = 8500
     const res = serveCart(st, ['mie', 'air'], order);
-    expect(res).toEqual({ ok: true, base: 8500, tip: 1000, payout: 9500 });
+    expect(res).toMatchObject({ ok: true, base: 8500, tip: 1000, payout: 9500, combo: 1, multiplier: 1 });
     expect(st.money).toBe(9500);
     expect(st.earnedToday).toBe(9500);
     expect(st.servedToday).toBe(1);
@@ -120,7 +120,7 @@ describe('serving, payment, tips and patience penalties', () => {
     st.upgrades.price = 2; // +20%
     expect(itemPrice(skuById('kopi')!, st)).toBe(Math.round(3000 * 1.2));
     const res = serveCart(st, ['kopi'], ['kopi']);
-    expect(res).toEqual({ ok: true, base: 3600, tip: 500, payout: 4100 });
+    expect(res).toMatchObject({ ok: true, base: 3600, tip: 500, payout: 4100 });
     expect(cartTotal(['kopi', 'air'], st)).toBe(3600 + 6000);
   });
 
