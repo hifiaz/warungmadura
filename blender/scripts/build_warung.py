@@ -154,44 +154,41 @@ def build_materials():
 
 
 
-# --------------------------------------------------------------------------- material merge (kontrak v2: <=20 mat)
-# 56 material lama digabung per kategori -> 17 material final. Material emissive tetap
-# terpisah (bulb_glass, neon_cyan, neon_red, cooler_light, register_screen + sign_yellow).
-# Kayu/plester/keramik/label tetap bertekstur (UV dunia/atlas apa adanya). Kategori
-# berwarna (plastik, logam, kain, karton) memakai satu tekstur palet 8x8 (palette.png,
-# swatch 128 px); UV tiap face diarahkan ke pusat swatch warnanya.
-PALETTE_CATS = ("plastic", "metal", "fabric", "cardboard")
-KEEP_AS_IS = {"ceiling_eternit", "wood_dark", "label_atlas", "sign_yellow",
-              "neon_red", "neon_cyan", "bulb_glass", "register_screen", "cooler_light"}
-MAT_CATEGORY = {
-    "floor_tile": "ceramic_floor", "wall_paint": "wall_plaster",
-    "shelf_wood": "wood_light", "counter_wood": "wood_light",
-    "cooler_glass": "glass", "label_atlas": "label_atlas", "wood_dark": "wood_dark",
-    "ceiling_eternit": "ceiling_eternit", "sign_yellow": "sign_yellow",
-    "neon_red": "neon_red", "neon_cyan": "neon_cyan", "bulb_glass": "bulb_glass",
-    "register_screen": "register_screen", "cooler_light": "cooler_light",
-    # logam
-    "metal_dark": "metal", "metal_grey": "metal", "can_metal": "metal",
-    "cooler_frame": "metal", "bulb_socket": "metal", "ceiling_frame": "metal",
-    # kain / serat
-    "rattan": "fabric", "basket_dark": "fabric", "broom_straw": "fabric", "tray_pulp": "fabric",
-    # karton
-    "cardboard": "cardboard", "tape": "cardboard",
-    # plastik (default semua warna solid lain)
-    "wall_base": "plastic", "register_dark": "plastic", "register_body": "plastic",
-    "plastic_red": "plastic", "plastic_blue": "plastic", "plastic_green": "plastic",
-    "plastic_orange": "plastic", "plastic_white": "plastic", "plastic_cream": "plastic",
-    "cooler_inner": "plastic", "bottle_blue": "plastic", "bottle_green": "plastic",
-    "bottle_cap_red": "plastic", "bottle_cap_blue": "plastic",
-    "can_red": "plastic", "can_green": "plastic", "can_blue": "plastic",
-    "susu_can": "plastic", "susu_band": "plastic",
-    "mie_red": "plastic", "mie_green": "plastic", "mie_yellow": "plastic",
-    "snack_yellow": "plastic", "snack_orange": "plastic", "snack_pink": "plastic",
-    "coffee_brown": "plastic", "sachet_cream": "plastic",
-    "roti_gold": "plastic", "roti_cream": "plastic",
-    "egg_shell": "plastic", "galon_blue": "plastic", "sign_red": "plastic",
-    "cord": "plastic",
+# --------------------------------------------------------------------------- material + draw-call merge (M2b)
+# Kontrak v2: <=20 material, emissive terpisah, doubleSided hanya kaca.
+# M2b: 98 prim -> <=20 prim. Semua material non-emissive yang berwarna/bertekstur
+# ringan dilebur ke SATU atlas 1024 (blender/textures/atlas.png, dibuat oleh
+# gen_kit_atlas.py): label fiktif (256 kuadrat kiri-atas), lantai keramik 6.12x4.12 m
+# (blok 768x512), dan 36 swatch warna datar. Metal memakai palet kecil sendiri
+# (palette.png, 6 warna) supaya tetap metallic. Dinding+plafon memakai plester,
+# semua kayu memakai wood_board. Setelah AO, merge_geometry() menggabungkan mesh
+# statis per material (10 mesh) dan menyisakan 10 node product_<sku> (1 prim each).
+ATLAS = "atlas.png"
+# HEX_ALIAS: satukan warna yang nyaris sama supaya swatch muat 36 sel
+HEX_ALIAS = {
+    "#e9e6dc": "#e7e5de",   # cooler_inner -> plastic_white
+    "#d8d4c8": "#ded6c2",   # register_body -> plastic_cream
+    "#f2e4c2": "#e4d6b4",   # roti_cream -> sachet_cream
+    "#c9352c": "#c23a30",   # bottle_cap_red -> plastic_red
+    "#b23327": "#c23a30",   # mie_red -> plastic_red
+    "#d8682b": "#d97a2b",   # snack_orange -> plastic_orange
+    "#2f7a4c": "#2f7d4d",   # susu_band -> can_green
+    "#3f8a45": "#c23a30" if False else "#3a8a52",   # mie_green -> plastic_green
+    "#2c5fa8": "#2b5ba6",   # plastic_blue -> can_blue
+    "#e4dfd0": "#e4d6b4",   # susu_can -> sachet_cream
+    "#e2b25a": "#d97a2b" if False else "#e2b25a",
 }
+KEEP_EMISSIVE = {"bulb_glass", "neon_red", "neon_cyan", "cooler_light", "register_screen"}
+METAL_OLD = {"metal_dark", "metal_grey", "cooler_frame", "bulb_socket", "ceiling_frame"}
+PLAIN_OLD = {"wall_paint": "wall_plaster", "ceiling_eternit": "wall_plaster",
+             "shelf_wood": "wood", "counter_wood": "wood", "wood_dark": "wood"}
+# layout atlas (1024, grid 8x8 sel 128 px)
+ATLAS_LABEL = (0.0, 0.75, 0.25, 1.0)   # u,v kiri-bawah..kanan-atas (kiri-atas 256px)
+ATLAS_FLOOR = (0.0, 0.25, 0.75, 0.75)  # kolom 0..5, baris 2..5 (768x512)
+FLOOR_X0, FLOOR_X1, FLOOR_Y0, FLOOR_Y1 = -3.06, 3.06, -2.06, 2.06
+ATLAS_CELLS = ([(c, r) for r in range(2) for c in range(2, 8)]
+               + [(c, r) for r in range(2, 8) for c in range(6, 8)]
+               + [(c, r) for r in range(6, 8) for c in range(0, 6)])
 
 
 def _png_rgb(path, w, h, rows):
@@ -224,24 +221,61 @@ def _build_palette_png(colors, path, grid=8, size=1024):
     _png_rgb(path, size, size, rows)
 
 
+def _resolve(old):
+    """(nama material final, mode UV) untuk material lama."""
+    if old == "floor_tile":
+        return "atlas", "floor"
+    if old == "label_atlas":
+        return "atlas", "label"
+    if old in PLAIN_OLD:
+        return PLAIN_OLD[old], "keep"
+    if old == "cooler_glass":
+        return "glass", "keep"
+    if old in KEEP_EMISSIVE:
+        return old, "keep"
+    if old in METAL_OLD:
+        return "metal", "swatch_metal"
+    return "atlas", "swatch_atlas"
+
+
 def merge_materials():
-    colors = []
-    for old, cat in MAT_CATEGORY.items():
-        if cat in PALETTE_CATS:
+    import json
+    import subprocess
+
+    # 1) kumpulkan warna swatch dari material lama yang benar-benar dipakai
+    used_old = set()
+    for o in bpy.context.scene.objects:
+        if o.type == "MESH":
+            for m in o.data.materials:
+                used_old.add(m.name)
+    atlas_colors, metal_colors = [], []
+    for old in sorted(used_old):
+        fin, mode = _resolve(old)
+        if mode == "swatch_atlas":
+            c = HEX_ALIAS.get(MAT_DEF[old]["color"], MAT_DEF[old]["color"])
+            if c not in atlas_colors:
+                atlas_colors.append(c)
+        elif mode == "swatch_metal":
             c = MAT_DEF[old]["color"]
-            assert isinstance(c, str), f"{old} has no hex colour"
-            if c not in colors:
-                colors.append(c)
-    assert len(colors) <= 64, len(colors)
-    pal_path = os.path.join(TEX, "palette.png")
-    _build_palette_png(colors, pal_path)
-    pal_uv = {}
-    for idx, hx in enumerate(colors):
-        pal_uv[hx] = ((idx % 8 + 0.5) / 8.0, 1.0 - (idx // 8 + 0.5) / 8.0)
-    pal_img = bpy.data.images.load(pal_path)
+            if c not in metal_colors:
+                metal_colors.append(c)
+    assert len(atlas_colors) <= len(ATLAS_CELLS), f"atlas swatches {len(atlas_colors)} > {len(ATLAS_CELLS)}"
+    atlas_uv = {}
+    for (c, r), hx in zip(ATLAS_CELLS, atlas_colors):
+        atlas_uv[hx] = ((c + 0.5) / 8.0, 1.0 - (r + 0.5) / 8.0)
+    cfg_path = os.path.join(TEX, "_kit_atlas.json")
+    with open(cfg_path, "w") as f:
+        json.dump({"colors": atlas_colors}, f)
+    subprocess.run(["python3", os.path.join(HERE, "gen_kit_atlas.py"), cfg_path], check=True)
+    atlas_img = bpy.data.images.load(os.path.join(TEX, ATLAS))
+    atlas_img.colorspace_settings.name = "sRGB"
+    # metal palette kecil
+    _build_palette_png(metal_colors, os.path.join(TEX, "palette.png"))
+    metal_uv = {hx: ((i % 8 + 0.5) / 8.0, 1.0 - (i // 8 + 0.5) / 8.0) for i, hx in enumerate(metal_colors)}
+    pal_img = bpy.data.images.load(os.path.join(TEX, "palette.png"))
     pal_img.colorspace_settings.name = "sRGB"
 
-    def new_mat(name, color=None, rough=0.5, metal=0.0, tex=None, rough_tex=None, alpha=1.0, palette=False):
+    def new_mat(name, color=None, rough=0.5, metal=0.0, tex=None, palette=False, alpha=1.0, cull=True):
         m = bpy.data.materials.new(name)
         m.use_nodes = True
         nt = m.node_tree
@@ -258,12 +292,6 @@ def merge_materials():
                 node.image = bpy.data.images.load(os.path.join(TEX, tex))
                 node.image.colorspace_settings.name = "sRGB"
             nt.links.new(node.outputs["Color"], bsdf.inputs["Base Color"])
-        if rough_tex:
-            img = bpy.data.images.load(os.path.join(TEX, rough_tex))
-            img.colorspace_settings.name = "Non-Color"
-            node = nt.nodes.new("ShaderNodeTexImage")
-            node.image = img
-            nt.links.new(node.outputs["Color"], bsdf.inputs["Roughness"])
         if alpha < 1.0:
             bsdf.inputs["Alpha"].default_value = alpha
             for attr, val in (("blend_method", "BLEND"), ("surface_render_method", "BLENDED")):
@@ -271,47 +299,66 @@ def merge_materials():
                     setattr(m, attr, val)
                 except Exception:
                     pass
+        m.use_backface_culling = cull
         return m
 
     old_cat, old_color = {}, {}
     for m in bpy.data.materials:
-        if m.name in MAT_CATEGORY:
-            old_cat[m] = MAT_CATEGORY[m.name]
+        if m.name in MAT_DEF:
+            old_cat[m] = _resolve(m.name)
             old_color[m] = MAT_DEF[m.name]["color"]
-    for old_name in ("cardboard",):          # nama lama yang sama dengan material final baru
-        if old_name in bpy.data.materials:
-            bpy.data.materials[old_name].name = old_name + "__legacy"
-
+    # hindari tabrakan nama dengan material lama
+    for nm in ("atlas", "wall_plaster", "wood", "metal", "glass"):
+        if nm in bpy.data.materials:
+            bpy.data.materials[nm].name = nm + "__legacy"
     finals = {
-        "ceramic_floor": new_mat("ceramic_floor", "#ffffff", rough=0.5, tex="floor_tile_albedo.png", rough_tex="floor_tile_rough.png"),
+        "atlas": new_mat("atlas", rough=0.45, tex=ATLAS),
         "wall_plaster": new_mat("wall_plaster", "#ffffff", rough=0.86, tex="wall_plaster.jpg"),
-        "wood_light": new_mat("wood_light", "#ffffff", rough=0.55, tex="wood_board.jpg"),
-        "glass": new_mat("glass", "#a9d2de", rough=0.06, alpha=0.16),
-        "plastic": new_mat("plastic", rough=0.45, palette=True),
+        "wood": new_mat("wood", "#ffffff", rough=0.55, tex="wood_board.jpg"),
         "metal": new_mat("metal", rough=0.38, metal=0.72, palette=True),
-        "fabric": new_mat("fabric", rough=0.86, palette=True),
-        "cardboard": new_mat("cardboard", rough=0.82, palette=True),
+        "glass": new_mat("glass", "#a9d2de", rough=0.06, alpha=0.16, cull=False),
     }
-    for name in KEEP_AS_IS:
-        finals[name] = bpy.data.materials[name]
+    for nm in KEEP_EMISSIVE:
+        mm = bpy.data.materials[nm]
+        mm.use_backface_culling = True
+        finals[nm] = mm
 
+    # 2) remap tiap mesh: material + UV
     for o in [o for o in bpy.context.scene.objects if o.type == "MESH"]:
         me = o.data
         old_slots = list(me.materials)
         used, slot_of, target = [], {}, []
         uvdata = me.uv_layers.active.data
+        loc = o.location
         for poly in me.polygons:
             om = old_slots[poly.material_index]
-            cat = old_cat.get(om)
-            assert cat is not None, f"unmapped material {om.name}"
-            if cat not in slot_of:
-                slot_of[cat] = len(used)
-                used.append(cat)
-            target.append(slot_of[cat])
-            if cat in PALETTE_CATS:
-                u, v = pal_uv[old_color[om]]
+            fin, mode = old_cat[om]
+            if fin not in slot_of:
+                slot_of[fin] = len(used)
+                used.append(fin)
+            target.append(slot_of[fin])
+            if mode == "swatch_atlas":
+                c = HEX_ALIAS.get(old_color[om], old_color[om])
+                u, v = atlas_uv[c]
                 for li in poly.loop_indices:
                     uvdata[li].uv = (u, v)
+            elif mode == "swatch_metal":
+                u, v = metal_uv[old_color[om]]
+                for li in poly.loop_indices:
+                    uvdata[li].uv = (u, v)
+            elif mode == "label":
+                lu, lv, hu, hv = ATLAS_LABEL
+                for li in poly.loop_indices:
+                    u, v = uvdata[li].uv
+                    uvdata[li].uv = (lu + u * (hu - lu), lv + v * (hv - lv))
+            elif mode == "floor":
+                lu, lv, hu, hv = ATLAS_FLOOR
+                for li in poly.loop_indices:
+                    co = me.vertices[me.loops[li].vertex_index].co
+                    wx, wy = co.x + loc.x, co.y + loc.y
+                    fx = (wx - FLOOR_X0) / (FLOOR_X1 - FLOOR_X0)
+                    fy = (wy - FLOOR_Y0) / (FLOOR_Y1 - FLOOR_Y0)
+                    uvdata[li].uv = (lu + fx * (hu - lu), lv + fy * (hv - lv))
         me.materials.clear()
         for c in used:
             me.materials.append(finals[c])
@@ -323,7 +370,10 @@ def merge_materials():
         if m.users == 0:
             bpy.data.materials.remove(m)
     final_names = sorted({m.name for m in bpy.data.materials if m.users > 0})
-    print(f"MERGED materials={len(final_names)} palette_colors={len(colors)} -> {','.join(final_names)}")
+    for m in bpy.data.materials:
+        if m.users > 0:
+            m.use_backface_culling = (m.name != "glass")
+    print(f"MERGED materials={len(final_names)} atlas_colors={len(atlas_colors)} metal_colors={len(metal_colors)} -> {','.join(final_names)}")
 
 
 # --------------------------------------------------------------------------- mesh builder
@@ -1173,6 +1223,82 @@ def bake_ao():
     print(f"AO baked on {len(objs)} objects in {time.time() - t0:.1f}s")
 
 
+# --------------------------------------------------------------------------- geometry merge (M2b draw calls)
+BUCKET_NAME = {
+    "atlas": "static_atlas", "wall_plaster": "static_walls", "wood": "static_wood",
+    "metal": "static_metal", "glass": "static_glass", "bulb_glass": "static_bulbs",
+    "neon_red": "static_neon_red", "neon_cyan": "static_neon_cyan",
+    "cooler_light": "static_cooler_light", "register_screen": "static_register_screen",
+}
+
+
+def merge_geometry():
+    """Gabungkan geometri statis per material final (10 mesh) dan biarkan 10 node
+    product_<sku> masing-masing 1 mesh 1 material (= 1 primitive). Nama node kontrak
+    (floor, ceiling, wall_*, door, counter, register, cooler, neon_sign, sign_warung,
+    bulb_1..3, shelf_back_1..3, shelf_side_1..2 + prop opsional) dipertahankan sebagai
+    Empty di lokasi aslinya. product_display_* dilebur ke static_atlas (visual saja)."""
+    scene = bpy.context.scene
+    orig = [o for o in scene.objects if o.type == "MESH"]
+    empties = [(o.name, tuple(o.location)) for o in orig if not o.name.startswith("product_")]
+    # 1) pecah objek multi-material
+    for o in list(orig):
+        if len([m for m in o.data.materials if m]) > 1:
+            bpy.ops.object.select_all(action="DESELECT")
+            o.select_set(True)
+            bpy.context.view_layer.objects.active = o
+            bpy.ops.object.mode_set(mode="EDIT")
+            bpy.ops.mesh.separate(type="MATERIAL")
+            bpy.ops.object.mode_set(mode="OBJECT")
+    # 2) bucket
+    buckets, prods = {}, {}
+    for o in [x for x in scene.objects if x.type == "MESH"]:
+        matname = o.data.materials[0].name
+        if o.name.startswith("product_") and not o.name.startswith("product_display_"):
+            prods[o.name] = o
+        else:
+            buckets.setdefault(matname, []).append(o)
+    merged = []
+    for matname, objs in buckets.items():
+        bpy.ops.object.select_all(action="DESELECT")
+        for o in objs:
+            o.select_set(True)
+        bpy.context.view_layer.objects.active = objs[0]
+        if len(objs) > 1:
+            bpy.ops.object.join()
+        mo = bpy.context.view_layer.objects.active
+        me = mo.data
+        if len(me.materials) > 1 or me.materials[0].name != matname:
+            me.materials.clear()
+            me.materials.append(bpy.data.materials[matname])
+            for p in me.polygons:
+                p.material_index = 0
+        me.transform(Matrix.Translation(mo.location))   # world coords jadi lokal, origin (0,0,0)
+        mo.location = (0.0, 0.0, 0.0)
+        mo.rotation_euler = (0.0, 0.0, 0.0)
+        mo.scale = (1.0, 1.0, 1.0)
+        mo.name = BUCKET_NAME.get(matname, "static_" + matname)
+        me.name = mo.name
+        ca = me.color_attributes.get("Col")
+        if ca:
+            me.color_attributes.active_color = ca
+        merged.append(mo)
+    # 3) produk: pastikan 1 material & Col aktif
+    for name, o in prods.items():
+        me = o.data
+        assert len(me.materials) == 1 and me.materials[0].name == "atlas", (name, [m.name for m in me.materials])
+        ca = me.color_attributes.get("Col")
+        if ca:
+            me.color_attributes.active_color = ca
+    # 4) Empty node kontrak di lokasi asli
+    for name, loc in empties:
+        e = bpy.data.objects.new(name, None)
+        e.empty_display_size = 0.15
+        e.location = loc
+        scene.collection.objects.link(e)
+    print(f"GEOMETRY static_meshes={len(merged)} product_meshes={len(prods)} empties={len(empties)}")
+
+
 # --------------------------------------------------------------------------- export
 def export_glb():
     os.makedirs(os.path.dirname(GLB), exist_ok=True)
@@ -1282,14 +1408,14 @@ def scale_reference():
 def render_shots():
     scene = bpy.context.scene
     shots = [
-        ("warung_kit2_overview", (2.65, -1.62, 1.58), (-0.5, 0.85, 0.92), 18),
-        ("warung_kit2_shelf", (-0.85, -0.90, 1.46), (-0.90, 1.80, 1.05), 20),
-        ("warung_kit2_shelf_left", (-0.75, 0.45, 1.52), (-2.15, 1.80, 1.15), 24),
-        ("warung_kit2_shelf_right", (0.75, 0.35, 1.50), (0.20, 1.80, 1.15), 24),
-        ("warung_kit2_counter", (0.28, -0.58, 1.42), (1.20, -1.62, 1.00), 26),
-        ("warung_kit2_cooler", (0.58, 0.32, 1.42), (1.92, 1.66, 1.00), 24),
-        ("warung_kit2_lights", (-2.55, -1.72, 1.42), (0.25, 0.90, 1.80), 18),
-        ("warung_kit2_exterior", (0.55, -5.25, 1.62), (0.50, -1.90, 1.46), 22),
+        ("warung_kit3_overview", (2.65, -1.62, 1.58), (-0.5, 0.85, 0.92), 18),
+        ("warung_kit3_shelf", (-0.85, -0.90, 1.46), (-0.90, 1.80, 1.05), 20),
+        ("warung_kit3_shelf_left", (-0.75, 0.45, 1.52), (-2.15, 1.80, 1.15), 24),
+        ("warung_kit3_shelf_right", (0.75, 0.35, 1.50), (0.20, 1.80, 1.15), 24),
+        ("warung_kit3_counter", (0.28, -0.58, 1.42), (1.20, -1.62, 1.00), 26),
+        ("warung_kit3_cooler", (0.58, 0.32, 1.42), (1.92, 1.66, 1.00), 24),
+        ("warung_kit3_lights", (-2.55, -1.72, 1.42), (0.25, 0.90, 1.80), 18),
+        ("warung_kit3_exterior", (0.55, -5.25, 1.62), (0.50, -1.90, 1.46), 22),
     ]
     for name, loc, target, lens in shots:
         cam = camera("cam_" + name, loc, target, lens)
@@ -1320,6 +1446,7 @@ def main():
     merge_materials()
     if not NO_AO:
         bake_ao()
+    merge_geometry()
     export_glb()
     bpy.ops.wm.save_as_mainfile(filepath=BLEND)
     print("SAVED", BLEND)

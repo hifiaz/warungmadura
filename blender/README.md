@@ -2,13 +2,40 @@
 
 ```
 python3 blender/scripts/gen_warung_textures.py     # 7 tekstur prosedural -> blender/textures/ (numpy + PIL)
-Blender -b --factory-startup -P blender/scripts/build_warung.py            # build + palette + merge + AO + export + 8 render
+Blender -b --factory-startup -P blender/scripts/build_warung.py            # build + atlas + merge + AO + merge geometri + export + 8 render
 Blender -b --factory-startup -P blender/scripts/build_warung.py -- --no-ao --no-render   # cepat (build + export saja, ~2 dtk)
 ```
+`build_warung.py` otomatis memanggil `python3 blender/scripts/gen_kit_atlas.py` (butuh PIL) untuk
+membuat `blender/textures/atlas.png` (label + lantai + 29 swatch) dan menulis `palette.png` (5 warna logam)
++ `_kit_atlas.json` (daftar warna swatch).
+
+## M2b — optimasi draw call (98 → 20 primitive)
+- **20 mesh / 20 primitive / 10 material** (dari 58 mesh / 98 prim / 17 mat), 36.576 tris, **2,61 MB**.
+  - 10 node `product_<sku>`: masing-masing 1 mesh 1 primitive, material `atlas`, pivot tengah-bawah &
+    posisi rak sama seperti v2. `product_display_*` dilebur ke `static_atlas` (visual saja).
+  - 10 mesh statis: `static_atlas` (lantai + plastik/kain/karton + label + display), `static_walls`
+    (dinding + plafon, plester), `static_wood`, `static_metal`, `static_glass`, dan 5 mesh emissive
+    (`static_bulbs`, `static_neon_red`, `static_neon_cyan`, `static_cooler_light`, `static_register_screen`).
+  - 38 Empty node (nama kontrak + prop opsional) di lokasi aslinya: `floor, ceiling, wall_back/front/left/right,
+    door, counter, register, cooler, neon_sign, sign_warung, bulb_1..3, shelf_back_1..3, shelf_side_1..2` +
+    `crate_*, stool_*, hanging_snacks, basket_*, box_*, galon_*, cigarette_rack, window_kisi, broom, fold_chair`.
+    Mesh gabungan ada di node `static_*` (root, origin 0,0,0); loader tinggal mencari nama node.
+- `atlas.png` 1024 (8×8 sel 128 px): label fiktif 256² (kiri-atas, 128 px/label), lantai keramik 6.12×4.12 m
+  dibakar ke blok 768×512 (20×13 tile), 29 swatch warna datar (sisa 36 sel). Material `atlas` rough 0.45.
+- Penyederhanaan yang menyertai merge: dinding+plafon pakai `wall_plaster` (plafon tanpa tekstur eternit,
+  grid besi tetap); semua kayu pakai `wood_board` (pintu/jendela tidak lagi pakai wood_dark); semuanya
+  non-metal kecuali bucket `metal` (palet 5 warna, metalness 0.72); label rokok dari atlas (128 px/label);
+  lantai 125 px/m (tile 37 px). `sign_yellow` tidak lagi emissive (teks papan nama kuning dari swatch atlas,
+  disinari lampu signage) → material emissive tersisa tepat 5 sesuai kontrak: `bulb_glass` 14, `neon_red` 7,
+  `neon_cyan` 6, `cooler_light` 3.2, `register_screen` 1.39.
+- **doubleSided**: hanya `glass` (true); 9 material lain `use_backface_culling=True` → tidak doubleSided.
+- Bukti: `docs/screenshots/warung_kit3_{overview,shelf,shelf_left,shelf_right,counter,cooler,lights,exterior}.jpg`
+  (set lama `warung_kit_*.jpg` & `warung_kit2_*.jpg` dibiarkan).
 
 Output:
-- `public/assets/models/warung/kit.glb` — 58 node (48 lama + 10 `product_display_*`), 98 primitive,
-  36.576 tris, **17 material**, 8 gambar (palet + 7 tekstur). Meter, Y-up, pivot tiap node di
+- `public/assets/models/warung/kit.glb` — 58 node (20 mesh + 38 Empty), **20 primitive**, 36.576 tris,
+  **10 material**, 4 gambar (atlas, palette metal, wall_plaster, wood_board). (Angka v2 sebelum M2b:
+  98 primitive, 17 material.) Meter, Y-up, pivot tiap node di
   tengah-bawah, pintu di +Z (Blender -Y). Tanpa Draco, tanpa `KHR_lights_punctual`.
   `COLOR_0` (AO Cycles, di-remap 0.62–1.0) ada di semua primitive → di Three.js mengalikan baseColor.
   Emission pakai `KHR_materials_emissive_strength` (bulb_glass 14, neon_red 7, neon_cyan 6,
@@ -43,7 +70,7 @@ Item rendah (roti 0.085, susu 0.105, sabun 0.11, rokok 0.085) sengaja di lvl0–
 (lvl3) hanya produk tinggi (mie/kopi/snack/air) supaya tidak tertutup rel atas rak dari kamera bawah.
 Merek semua fiktif; label dari `labels.png` (ROKOK API, ROKOK LAUT, KOPI JOS, MIE GEBRAK).
 
-### Material final: 17 (merge dari 56 lewat `merge_materials()`)
+### Material v2 (17) — sudah dilebur lagi menjadi 10 di M2b (lihat bagian M2b di atas)
 Emissive terpisah: `bulb_glass`, `neon_cyan`, `neon_red`, `cooler_light`, `register_screen`,
 `sign_yellow` (1.4). Non-emissive:
 - `wood_light` (wood_board.jpg; rak + counter), `wood_dark` (wood_dark.jpg; pintu, jendela, papan)
