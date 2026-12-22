@@ -1,0 +1,13 @@
+{
+  "units": "metres, glTF Y-up (same space as kit.glb)",
+  "bulbs": [
+    { "node": "bulb_1", "pos": [-1.50, 2.26, -0.40], "color": "#FFB86B", "kelvin": 2700, "intensity": 1.0, "range": 5.5 },
+    { "node": "bulb_2", "pos": [0.25, 2.22, -0.10], "color": "#FFB86B", "kelvin": 2700, "intensity": 1.0, "range": 5.5 },
+    { "node": "bulb_3", "pos": [1.95, 2.28, 0.65], "color": "#FFB86B", "kelvin": 2700, "intensity": 1.0, "range": 5.5 }
+  ],
+  "accents": [
+    { "node": "neon_sign", "pos": [-0.90, 2.30, -1.98], "color": "#FF2A3C", "intensity": 0.35, "range": 2.0 },
+    { "node": "cooler", "pos": [1.95, 1.05, -1.35], "color": "#FFF1D6", "intensity": 0.30, "range": 2.0 }
+  ],
+  "hint": "Pakai 1 PointLight real-time (bulb_2) + emissive material; bulb lain cukup emissive + bloom hemat."
+}
