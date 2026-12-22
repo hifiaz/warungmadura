@@ -69,6 +69,7 @@ const app = document.getElementById('app')!;
 app.innerHTML = `
   <canvas id="venue" aria-label="Interior Warung Madura 3D"></canvas>
   <div id="customer-tags" aria-hidden="true"></div>
+  <div id="fx-layer" aria-hidden="true"></div>
   <div id="hud">
     <div>
       <div class="hud-head">
@@ -97,6 +98,7 @@ const canvas = document.getElementById('venue') as HTMLCanvasElement;
 const overlayEl = document.getElementById('overlay') as HTMLDivElement;
 const cartEl = document.getElementById('cart') as HTMLDivElement;
 const tagsRoot = document.getElementById('customer-tags') as HTMLDivElement;
+const fxLayer = document.getElementById('fx-layer') as HTMLDivElement;
 const toastEl = document.getElementById('toast') as HTMLDivElement;
 const hDay = document.getElementById('h-day') as HTMLElement;
 const hClock = document.getElementById('h-clock') as HTMLElement;
@@ -839,7 +841,7 @@ function spawnPayFx(pos: { x: number; y: number; visible: boolean }, payout: num
   txt.textContent = `+${rupiah(payout)}${multTxt ? ` · ${multTxt}` : ''}`;
   txt.style.left = `${x}px`;
   txt.style.top = `${y}px`;
-  tagsRoot.appendChild(txt);
+  fxLayer.appendChild(txt);
   window.setTimeout(() => txt.remove(), 1250);
   const mr = hMoney.getBoundingClientRect();
   for (let i = 0; i < 3; i++) {
@@ -847,7 +849,7 @@ function spawnPayFx(pos: { x: number; y: number; visible: boolean }, payout: num
     coin.className = 'coin-fly';
     coin.style.left = `${x}px`;
     coin.style.top = `${y}px`;
-    tagsRoot.appendChild(coin);
+    fxLayer.appendChild(coin);
     const dx = mr.left + mr.width / 2 - x + (i - 1) * 10;
     const dy = mr.top + mr.height / 2 - y;
     const anim = coin.animate(

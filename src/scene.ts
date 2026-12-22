@@ -286,11 +286,28 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
   // spot in front of the counter (1.7, 0.9). Portrait uses a slightly further
   // corner + wider vertical FOV so the whole shelf row and customer still fit.
   const CAM_LAND = { pos: new THREE.Vector3(-2.1, 1.85, 1.95), target: new THREE.Vector3(0.4, 0.32, -1.2), fov: 64 };
-  // portrait: all 10 anchors (including rokok) + both customer slots stay in
-  // the safe area at 390x844. NOTE: the room is ~3.9m wide on screen; at the
-  // 0.46 aspect ratio a vertical FOV below ~115 cannot show shelf + both slots,
-  // so the audit's "<= ~85" target is not reachable without changing layout.
-  const CAM_PORT = { pos: new THREE.Vector3(-2.95, 1.9, 1.9), target: new THREE.Vector3(0.6, 0.4, -1.2), fov: 126 };
+  // portrait: the 3D view is a top band (~60dvh, aspect ≈ 0.77) with a
+  // front-on camera outside the open front wall (front wall/door hidden in
+  // portrait). FOV 74°: all 10 anchors + both customer slots fit, ceiling ≈18%.
+  const CAM_PORT = { pos: new THREE.Vector3(-0.4, 1.9, 4.0), target: new THREE.Vector3(0.2, 0.4, -0.8), fov: 74 };
+  // kit/greybox front-wall nodes hidden in portrait so the outside camera can see in
+  let kitFrontNodes: THREE.Object3D[] = [];
+  const PORTRAIT_HIDDEN_NODES = ['wall_front', 'door', 'window_kisi', 'sign_warung'];
+
+  /** Clip everything in front of the room (z > 2.02): front wall, door, exterior signs. */
+  const PORTRAIT_CLIP = [new THREE.Plane(new THREE.Vector3(0, 0, -1), 2.02)];
+
+  function setPortraitFrontVisible(portrait: boolean): void {
+    const visible = !portrait;
+    wallFront.visible = visible;
+    windowG.visible = visible;
+    door.visible = visible;
+    outsideSign.visible = visible;
+    for (const node of kitFrontNodes) node.visible = visible;
+    // the kit merges static geometry by material, so a global clipping plane is
+    // what actually opens the front wall for the outside front-on portrait camera
+    renderer.clippingPlanes = portrait ? PORTRAIT_CLIP : [];
+  }
   let cameraPortrait: boolean | null = null;
   camera.position.copy(CAM_LAND.pos);
 
@@ -322,9 +339,25 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     for (const node of productNodes.values()) {
       const base = (node.label.userData.baseScaleX as number | undefined) ?? node.label.scale.x;
       node.label.userData.baseScaleX = base;
-      const w = base * (portrait ? 0.72 : 1);
+      const w = base * (portrait ? 0.82 : 1);
       node.label.scale.set(w, w / 4, 1);
     }
+    if (portrait) {
+      controls.minAzimuthAngle = -0.5;
+      controls.maxAzimuthAngle = 0.5;
+      controls.minPolarAngle = 1.2;
+      controls.maxPolarAngle = 1.55;
+      controls.minDistance = 3.4;
+      controls.maxDistance = 5.2;
+    } else {
+      controls.minAzimuthAngle = -1.05;
+      controls.maxAzimuthAngle = -0.4;
+      controls.minPolarAngle = 1.1;
+      controls.maxPolarAngle = 1.5;
+      controls.minDistance = 3.5;
+      controls.maxDistance = 5.3;
+    }
+    setPortraitFrontVisible(portrait);
     controls.update();
   }
 
@@ -597,6 +630,7 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       });
       // Only mount a COMPLETE kit that matches contract v2; a work-in-progress or
       // partial export keeps the greybox playable instead of breaking the room.
+      kitFrontNodes = PORTRAIT_HIDDEN_NODES.map((n) => byName.get(n)).filter((n): n is THREE.Object3D => !!n);
       const missing = missingKitNodes(byName.keys());
       if (missing.length) {
         console.info(`[warung] kit.glb belum lengkap sesuai kontrak v2 (${missing.length} node hilang, tetap greybox): ${missing.join(', ')}`);
@@ -620,6 +654,11 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       scene.add(kit);
       greybox.visible = false;
       scene.remove(greybox);
+      if (cameraPortrait != null) {
+        const p = cameraPortrait;
+        cameraPortrait = null;
+        applyCameraPreset(p, true);
+      }
       // product labels were reparented to the scene above; everything else in
       // the greybox is unique geometry/material and can be freed now
       disposeObject(greybox);
