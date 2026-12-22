@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { SKUS, skuById, type Sku } from './core/game';
+import { isEffectivelyVisible, missingKitNodes } from './core/contract';
 
 export type TapHit = { type: 'product'; id: string } | { type: 'customer'; id: number };
 
@@ -54,14 +55,21 @@ export interface Venue {
   productScreenPositions(): { id: string; x: number; y: number; visible: boolean }[];
 }
 
-const ROOM_W = 6;
-const ROOM_D = 4;
-const ROOM_H = 2.8;
-const SHELF_Z = -1.78;
+// Layout v2 follows public/assets/models/warung/kit.glb (see docs/ASSET-CONTRACT.md).
+const ROOM_W = 6.1;
+const ROOM_D = 4.1;
+const ROOM_H = 2.575;
+const SHELF_Z = -1.8;
+const SHELF_UNIT_X = [-2.15, -0.9, 0.346];
+const SIDE_SHELF_X = 2.82;
 const SHELF_ROWS = [0.48, 1.03];
-const PRODUCT_X = [-1.8, -0.9, 0, 0.9, 1.8];
-const SLOT_X = [1.12, -1.12];
-const SLOT_Z = 0.55;
+const PRODUCT_X = [-2.52, -1.78, -1.04, -0.28, 0.46];
+const DOOR_X = 2.35;
+/** waiting spots in front of the counter: customer 0 at the contract spot, 1 beside it */
+const SLOT_POS: [number, number][] = [
+  [1.7, 0.9],
+  [0.5, 0.9],
+];
 
 function canvasTexture(w: number, h: number, draw: (ctx: CanvasRenderingContext2D) => void): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -213,23 +221,37 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
   scene.background = new THREE.Color(0x0a1026);
   scene.fog = new THREE.Fog(0x0a1026, 7.5, 22);
 
-  const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.05, 60);
-  camera.position.set(0, 1.72, 1.92);
+  const camera = new THREE.PerspectiveCamera(64, 16 / 9, 0.05, 60);
+  // Diagonal view from the front-left corner: sees the shelves and the customer
+  // spot in front of the counter (1.7, 0.9). Portrait uses a slightly further
+  // corner + wider vertical FOV so the whole shelf row and customer still fit.
+  const CAM_LAND = { pos: new THREE.Vector3(-2.1, 1.85, 1.95), target: new THREE.Vector3(0.4, 0.32, -1.2) };
+  const CAM_PORT = { pos: new THREE.Vector3(-2.95, 1.85, 1.98), target: new THREE.Vector3(0.4, 0.62, -1.2) };
+  let cameraPortrait: boolean | null = null;
+  camera.position.copy(CAM_LAND.pos);
 
   const controls = new OrbitControls(camera, canvas);
-  controls.target.set(0, 1.0, -0.7);
+  controls.target.copy(CAM_LAND.target);
   controls.enableDamping = true;
   controls.dampingFactor = 0.08;
   controls.enablePan = false;
-  controls.minDistance = 2.0;
-  controls.maxDistance = 2.85;
-  controls.minPolarAngle = 1.15;
+  controls.minDistance = 3.5;
+  controls.maxDistance = 5.3;
+  controls.minPolarAngle = 1.1;
   controls.maxPolarAngle = 1.5;
-  controls.minAzimuthAngle = -0.52;
-  controls.maxAzimuthAngle = 0.52;
-  controls.rotateSpeed = 0.55;
+  controls.minAzimuthAngle = -1.05;
+  controls.maxAzimuthAngle = -0.4;
+  controls.rotateSpeed = 0.4;
   controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_ROTATE };
-  controls.update();
+
+  function applyCameraPreset(portrait: boolean): void {
+    if (cameraPortrait === portrait) return;
+    cameraPortrait = portrait;
+    const preset = portrait ? CAM_PORT : CAM_LAND;
+    camera.position.copy(preset.pos);
+    controls.target.copy(preset.target);
+    controls.update();
+  }
 
   // ---------------------------------------------------------------- lights
   scene.add(new THREE.AmbientLight(0xffd9a8, 0.42));
@@ -238,98 +260,165 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
   moon.position.set(3, 6, 8);
   scene.add(moon);
 
-  const bulbMat = new THREE.MeshStandardMaterial({ color: 0xfff3d0, emissive: 0xffb45c, emissiveIntensity: 3.2, roughness: 0.4 });
-  const bulbPos: [number, number, number][] = [
-    [-1.6, 2.42, -0.85],
-    [0, 2.42, -0.85],
-    [1.6, 2.42, -0.85],
+  interface BulbSpec { node?: string; pos: [number, number, number]; color: string; intensity: number; range: number }
+  const DEFAULT_BULBS: BulbSpec[] = [
+    { node: 'bulb_1', pos: [-1.5, 2.2, -0.4], color: '#FFB86B', intensity: 1, range: 5.5 },
+    { node: 'bulb_2', pos: [0.25, 2.16, -0.1], color: '#FFB86B', intensity: 1, range: 5.5 },
+    { node: 'bulb_3', pos: [1.95, 2.22, 0.65], color: '#FFB86B', intensity: 1, range: 5.5 },
   ];
-  bulbPos.forEach((p, i) => {
-    const g = new THREE.Group();
-    g.name = `bulb_${i + 1}`;
-    const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.36, 6), new THREE.MeshStandardMaterial({ color: 0x161616 }));
-    cord.position.set(p[0], p[1] + 0.2, p[2]);
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.085, 16, 12), bulbMat);
-    bulb.position.set(p[0], p[1], p[2]);
-    bulb.name = 'emissive_bulb';
-    g.add(cord, bulb);
-    scene.add(g);
-    const light = new THREE.PointLight(0xffb45c, i === 1 ? 12 : 7.5, 8.5, 1.8);
-    light.position.set(p[0], p[1] - 0.05, p[2] + 0.25);
-    if (i === 1) {
-      light.castShadow = true;
-      light.shadow.mapSize.set(1024, 1024);
-      light.shadow.bias = -0.003;
-      light.shadow.camera.near = 0.15;
-      light.shadow.camera.far = 9;
-    }
-    scene.add(light);
-  });
+  const bulbHolder = new THREE.Group();
+  bulbHolder.name = 'greybox_bulbs';
+  scene.add(bulbHolder);
+  const bulbMat = new THREE.MeshStandardMaterial({ name: 'emissive_bulb', color: 0xfff3d0, emissive: 0xffb45c, emissiveIntensity: 3.2, roughness: 0.4 });
+  const pointLights: THREE.PointLight[] = [];
 
-  // ---------------------------------------------------------------- greybox room
+  function buildBulbMeshes(bulbs: BulbSpec[]): void {
+    for (const old of [...bulbHolder.children]) bulbHolder.remove(old);
+    bulbs.forEach((b, i) => {
+      const g = new THREE.Group();
+      g.name = b.node ?? `bulb_${i + 1}`;
+      const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.36, 6), new THREE.MeshStandardMaterial({ color: 0x161616 }));
+      cord.position.set(b.pos[0], b.pos[1] + 0.2, b.pos[2]);
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.085, 16, 12), bulbMat);
+      bulb.position.set(b.pos[0], b.pos[1], b.pos[2]);
+      g.add(cord, bulb);
+      bulbHolder.add(g);
+    });
+  }
+
+  /** Real-time lights: at most 2 PointLights from the strongest bulbs (1 with shadow). */
+  function buildPointLights(bulbs: BulbSpec[]): void {
+    for (const l of pointLights) {
+      l.dispose();
+      scene.remove(l);
+    }
+    pointLights.length = 0;
+    const top = [...bulbs].sort((a, b) => b.intensity - a.intensity).slice(0, 2);
+    top.forEach((b, i) => {
+      const light = new THREE.PointLight(new THREE.Color(b.color), (i === 0 ? 11 : 6.5) * b.intensity, b.range, 1.8);
+      light.position.set(b.pos[0], b.pos[1] - 0.05, b.pos[2] + 0.15);
+      if (i === 0) {
+        light.castShadow = true;
+        light.shadow.mapSize.set(1024, 1024);
+        light.shadow.bias = -0.003;
+        light.shadow.camera.near = 0.15;
+        light.shadow.camera.far = 9;
+      }
+      scene.add(light);
+      pointLights.push(light);
+    });
+  }
+  buildBulbMeshes(DEFAULT_BULBS);
+  buildPointLights(DEFAULT_BULBS);
+
+  // bulb positions/colors are authored in lights.json (same layout as kit.glb)
+  void fetch('assets/models/warung/lights.json')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((json: { bulbs?: { node?: string; pos?: number[]; color?: string; intensity?: number; range?: number }[] } | null) => {
+      const bulbs = json?.bulbs;
+      if (!Array.isArray(bulbs) || !bulbs.length) return;
+      const parsed: BulbSpec[] = bulbs
+        .filter((b) => Array.isArray(b.pos) && b.pos.length === 3 && b.pos.every((n) => Number.isFinite(n)))
+        .map((b) => ({
+          node: typeof b.node === 'string' ? b.node : undefined,
+          pos: [b.pos![0], b.pos![1], b.pos![2]] as [number, number, number],
+          color: typeof b.color === 'string' ? b.color : '#FFB86B',
+          intensity: Number.isFinite(b.intensity) ? b.intensity! : 1,
+          range: Number.isFinite(b.range) ? b.range! : 5.5,
+        }));
+      if (!parsed.length) return;
+      buildBulbMeshes(parsed);
+      buildPointLights(parsed);
+    })
+    .catch((err) => console.info('[warung] lights.json tidak terbaca, pakai lampu bawaan:', err));
+
+  // ---------------------------------------------------------------- greybox room (layout v2 = kit.glb layout)
   const greybox = new THREE.Group();
   greybox.name = 'greybox_venue';
   scene.add(greybox);
 
+  const wallZ = ROOM_D / 2 + 0.06;
   const floor = box('floor', ROOM_W, 0.1, ROOM_D, 0, -0.05, 0, 0x8b8375, { rough: 0.85 });
   floor.receiveShadow = true;
   greybox.add(floor);
-  const ceiling = box('ceiling', ROOM_W, 0.1, ROOM_D, 0, ROOM_H + 0.05, 0, 0x3a3630, { rough: 0.95 });
-  greybox.add(ceiling);
-  greybox.add(box('wall_back', ROOM_W, ROOM_H, 0.12, 0, ROOM_H / 2, -ROOM_D / 2 - 0.06, 0xb7ad98, { rough: 0.95 }));
+  greybox.add(box('ceiling', ROOM_W, 0.1, ROOM_D, 0, ROOM_H + 0.05, 0, 0x3a3630, { rough: 0.95 }));
+  greybox.add(box('wall_back', ROOM_W, ROOM_H, 0.12, 0, ROOM_H / 2, -wallZ, 0xb7ad98, { rough: 0.95 }));
   greybox.add(box('wall_left', 0.12, ROOM_H, ROOM_D, -ROOM_W / 2 - 0.06, ROOM_H / 2, 0, 0xa9a08d, { rough: 0.95 }));
   greybox.add(box('wall_right', 0.12, ROOM_H, ROOM_D, ROOM_W / 2 + 0.06, ROOM_H / 2, 0, 0xa9a08d, { rough: 0.95 }));
-  // front wall with an open doorway (x -0.72..0.72), door + outside at +Z
-  greybox.add(box('wall_front_l', 2.28, ROOM_H, 0.12, -1.86, ROOM_H / 2, ROOM_D / 2 + 0.06, 0xa9a08d, { rough: 0.95 }));
-  greybox.add(box('wall_front_r', 2.28, ROOM_H, 0.12, 1.86, ROOM_H / 2, ROOM_D / 2 + 0.06, 0xa9a08d, { rough: 0.95 }));
-  greybox.add(box('wall_front_top', 1.44, 0.62, 0.12, 0, ROOM_H - 0.31, ROOM_D / 2 + 0.06, 0xa9a08d, { rough: 0.95 }));
+  // front wall (+Z): doorway at x ≈ 2.35, lattice window at x ≈ -1.45
+  const wallFront = new THREE.Group();
+  wallFront.name = 'wall_front';
+  const doorL = DOOR_X - 0.45;
+  const doorR = DOOR_X + 0.45;
+  const leftEdge = -ROOM_W / 2;
+  const rightEdge = ROOM_W / 2;
+  wallFront.add(box('wall_front_l', doorL - leftEdge, ROOM_H, 0.12, (leftEdge + doorL) / 2, ROOM_H / 2, wallZ, 0xa9a08d, { rough: 0.95 }));
+  wallFront.add(box('wall_front_r', rightEdge - doorR, ROOM_H, 0.12, (doorR + rightEdge) / 2, ROOM_H / 2, wallZ, 0xa9a08d, { rough: 0.95 }));
+  wallFront.add(box('wall_front_top', doorR - doorL, ROOM_H - 2.15, 0.12, DOOR_X, 2.15 + (ROOM_H - 2.15) / 2, wallZ, 0xa9a08d, { rough: 0.95 }));
+  greybox.add(wallFront);
+  const windowG = new THREE.Group();
+  windowG.name = 'window_kisi';
+  windowG.add(box('window_glass', 0.82, 0.72, 0.03, -1.45, 1.55, wallZ + 0.02, 0x8fb6d9, { emissive: 0x2b4d6e, emissiveIntensity: 0.5, rough: 0.2 }));
+  for (let i = 0; i < 3; i++) windowG.add(box('window_bar_v', 0.03, 0.74, 0.06, -1.45 - 0.2 + i * 0.2, 1.55, wallZ + 0.05, 0x3c2a1c));
+  windowG.add(box('window_bar_h', 0.84, 0.03, 0.06, -1.45, 1.55, wallZ + 0.05, 0x3c2a1c));
+  greybox.add(windowG);
   const door = new THREE.Group();
   door.name = 'door';
-  door.add(box('door_frame_l', 0.08, 2.18, 0.2, -0.76, 1.09, ROOM_D / 2 + 0.04, 0x3c2a1c, { rough: 0.7 }));
-  door.add(box('door_frame_r', 0.08, 2.18, 0.2, 0.76, 1.09, ROOM_D / 2 + 0.04, 0x3c2a1c, { rough: 0.7 }));
-  door.add(box('door_frame_top', 1.6, 0.1, 0.22, 0, 2.2, ROOM_D / 2 + 0.04, 0x3c2a1c, { rough: 0.7 }));
+  door.position.set(DOOR_X, 0, 2.48);
+  door.add(box('door_frame_l', 0.08, 2.2, 0.2, -0.48, 1.1, 0, 0x3c2a1c, { rough: 0.7 }));
+  door.add(box('door_frame_r', 0.08, 2.2, 0.2, 0.48, 1.1, 0, 0x3c2a1c, { rough: 0.7 }));
+  door.add(box('door_frame_top', 1.04, 0.1, 0.22, 0, 2.2, 0, 0x3c2a1c, { rough: 0.7 }));
   greybox.add(door);
 
-  // back shelf with 3 boards + products (rows 0.48 / 1.03)
+  // 3 vertical back shelf units (z ≈ -1.8) carrying the 10 products
   const shelfMat = 0x5d4630;
-  SHELF_ROWS.forEach((y, i) => {
-    greybox.add(box(`shelf_back_${i + 1}`, 4.72, 0.06, 0.48, 0, y - 0.03, SHELF_Z, shelfMat, { rough: 0.8, cast: true, receive: true }));
+  SHELF_UNIT_X.forEach((ux, i) => {
+    const unit = new THREE.Group();
+    unit.name = `shelf_back_${i + 1}`;
+    unit.position.set(ux, 0, SHELF_Z);
+    unit.add(box('shelf_side_l', 0.05, 1.62, 0.38, -0.53, 0.81, 0, shelfMat, { rough: 0.8, cast: true }));
+    unit.add(box('shelf_side_r', 0.05, 1.62, 0.38, 0.53, 0.81, 0, shelfMat, { rough: 0.8, cast: true }));
+    unit.add(box('shelf_back_panel', 1.04, 1.5, 0.03, 0, 0.87, -0.19, 0x4a3826, { rough: 0.9 }));
+    SHELF_ROWS.forEach((y, r) => unit.add(box(`shelf_board_${r + 1}`, 1.04, 0.05, 0.36, 0, y - 0.025, 0, shelfMat, { rough: 0.8, receive: true })));
+    unit.add(box('shelf_top', 1.04, 0.05, 0.38, 0, 1.56, 0, shelfMat, { rough: 0.8 }));
+    greybox.add(unit);
   });
-  greybox.add(box('shelf_back_top', 4.72, 0.05, 0.48, 0, 1.56, SHELF_Z, shelfMat, { rough: 0.8 }));
-  for (const x of [-2.34, 2.34]) greybox.add(box('shelf_back_post', 0.07, 1.62, 0.46, x, 0.81, SHELF_Z, shelfMat, { rough: 0.8 }));
-  greybox.add(box('shelf_back_panel', 4.7, 1.5, 0.04, 0, 0.95, SHELF_Z - 0.22, 0x4a3826, { rough: 0.9 }));
-  // two side racks (decor)
-  greybox.add(box('shelf_side_1', 0.34, 1.5, 2.0, -2.74, 0.75, -0.35, 0x4f4032, { rough: 0.85 }));
-  greybox.add(box('shelf_side_1_boards', 0.4, 0.04, 1.9, -2.68, 0.85, -0.35, 0x5d4630));
-  greybox.add(box('shelf_side_2', 0.34, 1.5, 2.0, 2.74, 0.75, -0.35, 0x4f4032, { rough: 0.85 }));
-  greybox.add(box('shelf_side_2_boards', 0.4, 0.04, 1.9, 2.68, 0.85, -0.35, 0x5d4630));
-  [[-2.66, 0.3, -1.0], [-2.66, 0.3, -0.3], [-2.66, 0.3, 0.3]].forEach(([x, y, z], i) => {
-    greybox.add(box(`crate_${i + 1}`, 0.28, 0.36, 0.44, x, 0.18 + (i % 2) * 0.42, z, i === 1 ? 0x8b5a3c : 0x9a7a52, { rough: 0.9 }));
+  // two vertical side racks against the left wall
+  [-0.75, 0.75].forEach((z, i) => {
+    const unit = new THREE.Group();
+    unit.name = `shelf_side_${i + 1}`;
+    unit.position.set(-SIDE_SHELF_X, 0, z);
+    unit.add(box('side_body', 0.3, 1.5, 0.9, 0, 0.75, 0, 0x4f4032, { rough: 0.85 }));
+    for (const y of [0.4, 0.85, 1.3]) unit.add(box('side_board', 0.34, 0.04, 0.88, 0.02, y, 0, 0x5d4630));
+    greybox.add(unit);
+  });
+  [[-2.75, 0.18, 1.35], [-2.75, 0.18, 1.75], [-2.4, 0.18, 1.8]].forEach(([x, y, z], i) => {
+    greybox.add(box(`crate_${i + 1}`, 0.3, 0.36, 0.34, x, y, z, i === 1 ? 0x8b5a3c : 0x9a7a52, { rough: 0.9 }));
   });
 
-  // cashier counter + register on the right
+  // cashier counter at (1.18, 0, 1.55) with register on top
   const counter = new THREE.Group();
   counter.name = 'counter';
-  counter.add(box('counter_body', 1.55, 0.92, 0.72, 1.95, 0.46, 0.25, 0x5b3f2a, { rough: 0.78, cast: true }));
-  counter.add(box('counter_top', 1.68, 0.06, 0.82, 1.95, 0.95, 0.25, 0x8a6646, { rough: 0.65, cast: true }));
+  counter.position.set(1.18, 0, 1.55);
+  counter.add(box('counter_body', 1.5, 0.9, 0.65, 0, 0.45, 0, 0x5b3f2a, { rough: 0.78, cast: true }));
+  counter.add(box('counter_top', 1.62, 0.06, 0.72, 0, 0.93, 0, 0x8a6646, { rough: 0.65, cast: true }));
   const register = new THREE.Group();
   register.name = 'register';
-  register.add(box('register_body', 0.36, 0.24, 0.3, 1.9, 1.1, 0.22, 0x2a2f3a, { rough: 0.5, metal: 0.3 }));
-  register.add(box('register_screen', 0.24, 0.14, 0.02, 1.9, 1.24, 0.06, 0x7fe3ff, { emissive: 0x3fc7f0, emissiveIntensity: 1.6, rough: 0.3 }));
+  register.position.set(0.24, 0.96, 0.03);
+  register.add(box('register_body', 0.36, 0.24, 0.3, 0, 0.12, 0, 0x2a2f3a, { rough: 0.5, metal: 0.3 }));
+  register.add(box('register_screen', 0.24, 0.14, 0.02, 0, 0.26, -0.16, 0x7fe3ff, { emissive: 0x3fc7f0, emissiveIntensity: 1.6, rough: 0.3 }));
   counter.add(register);
   greybox.add(counter);
 
-  // cooler (kulkas minuman) at the front-left corner
+  // drinks cooler at the back-right corner (1.95, 0, -1.605)
   const cooler = new THREE.Group();
   cooler.name = 'cooler';
-  cooler.add(box('cooler_body', 0.82, 1.85, 0.68, -2.45, 0.925, 1.42, 0xcfd8dc, { rough: 0.5, metal: 0.2 }));
-  cooler.add(box('cooler_glass', 0.7, 1.3, 0.03, -2.45, 1.12, 1.09, 0x8fd8ff, { emissive: 0x53c7f5, emissiveIntensity: 0.85, rough: 0.15 }));
-  const coolerLight = new THREE.PointLight(0x7fe0ff, 2.2, 3.2, 2);
-  coolerLight.position.set(-2.35, 1.2, 1.0);
-  cooler.add(coolerLight);
+  cooler.position.set(1.95, 0, -1.605);
+  cooler.add(box('cooler_body', 0.82, 1.85, 0.68, 0, 0.925, 0, 0xcfd8dc, { rough: 0.5, metal: 0.2 }));
+  cooler.add(box('cooler_glass', 0.7, 1.3, 0.03, 0, 1.12, 0.35, 0x8fd8ff, { emissive: 0x53c7f5, emissiveIntensity: 0.85, rough: 0.15 }));
   greybox.add(cooler);
 
-  // 3 stools
+  // 3 stools near the front-left
   for (let i = 0; i < 3; i++) {
     const g = new THREE.Group();
     g.name = `stool_${i + 1}`;
@@ -339,13 +428,13 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, 0.45, 10), new THREE.MeshStandardMaterial({ color: 0x30343c, roughness: 0.5, metalness: 0.4 }));
     leg.position.y = 0.225;
     g.add(seat, leg);
-    g.position.set(-1.7 + i * 0.62, 0, 1.35);
+    g.position.set(-1.15 + i * 0.5, 0, 1.5);
     greybox.add(g);
   }
 
-  // neon sign inside above the shelf
-  const sign = neonSign(['WARUNG MADURA', 'BUKA 24 JAM'], 2.6, 0.65, '#ffd27a', '#ff7a3d');
-  sign.position.set(0, 2.25, -1.985);
+  // neon sign inside above the back shelves
+  const sign = neonSign(['WARUNG MADURA', 'BUKA 24 JAM'], 2.4, 0.6, '#ffd27a', '#ff7a3d');
+  sign.position.set(-0.9, 2.06, -1.97);
   greybox.add(sign);
 
   // outside world: dark blue night + ground + sign over the door
@@ -357,7 +446,8 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
   ground.receiveShadow = true;
   outside.add(ground);
   const outsideSign = neonSign(['WARUNG MADURA', '24 JAM'], 2.2, 0.55, '#8ff2ff', '#3fc7f0');
-  outsideSign.position.set(0, 2.55, 2.2);
+  outsideSign.name = 'sign_warung';
+  outsideSign.position.set(-0.35, 2.08, 2.17);
   outside.add(outsideSign);
   scene.add(outside);
 
@@ -370,9 +460,9 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       const row = Math.floor(idx / 5);
       const col = idx % 5;
       const built = buildProductMesh(sku);
-      built.root.position.set(PRODUCT_X[col], SHELF_ROWS[row], SHELF_Z + 0.06);
+      built.root.position.set(PRODUCT_X[col], SHELF_ROWS[row], SHELF_Z + 0.08);
       const label = labelSprite(sku.name);
-      label.position.set(PRODUCT_X[col], SHELF_ROWS[row] + 0.4, SHELF_Z + 0.12);
+      label.position.set(PRODUCT_X[col], SHELF_ROWS[row] + 0.4, SHELF_Z + 0.14);
       const node: ProductNode = { sku, root: built.root, label, labelMat: label.material as THREE.SpriteMaterial, mats: built.mats };
       greybox.add(built.root, label);
       productNodes.set(sku.id, node);
@@ -381,12 +471,16 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
   }
   placeGreyboxProducts();
 
-  /** Try loading the asset-contract kit. Falls back silently (greybox stays) if absent. */
+  /** Try loading the asset-contract kit. Falls back to the greybox (with a logged reason) if absent/partial. */
   async function tryMountKit(): Promise<void> {
     try {
       const head = await fetch('assets/models/warung/kit.glb', { method: 'HEAD', cache: 'no-store' });
-      if (!head.ok) return;
-    } catch {
+      if (!head.ok) {
+        console.info(`[warung] kit.glb belum tersedia (HTTP ${head.status}), pakai greybox`);
+        return;
+      }
+    } catch (err) {
+      console.info('[warung] cek kit.glb gagal, pakai greybox:', err);
       return;
     }
     try {
@@ -401,18 +495,14 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       kit.traverse((o) => {
         if (o.name) byName.set(o.name, o);
       });
-      // Only mount a COMPLETE kit that matches the asset contract; a work-in-progress
-      // or partial export keeps the greybox playable instead of breaking the room.
-      const required = [
-        'floor', 'ceiling', 'wall_back', 'wall_left', 'wall_right', 'door', 'counter', 'register', 'cooler', 'neon_sign',
-        'shelf_back_1', 'shelf_back_2', 'shelf_back_3', 'shelf_side_1', 'shelf_side_2', 'bulb_1', 'bulb_2', 'bulb_3',
-        ...SKUS.map((s) => `product_${s.id}`),
-      ];
-      const missing = required.filter((n) => !byName.has(n));
+      // Only mount a COMPLETE kit that matches contract v2; a work-in-progress or
+      // partial export keeps the greybox playable instead of breaking the room.
+      const missing = missingKitNodes(byName.keys());
       if (missing.length) {
-        console.info('[warung] kit.glb belum lengkap sesuai kontrak, tetap greybox:', missing.join(', '));
+        console.info(`[warung] kit.glb belum lengkap sesuai kontrak v2 (${missing.length} node hilang, tetap greybox): ${missing.join(', ')}`);
         return;
       }
+      let emissiveMats = 0;
       kit.traverse((o) => {
         const mesh = o as THREE.Mesh;
         if (mesh.isMesh) {
@@ -422,39 +512,33 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
           for (const m of mats) {
             const mm = m as THREE.MeshStandardMaterial;
             if (mm.map) mm.map.anisotropy = 4;
+            // emissive is detected generically: any material with emissiveIntensity > 0 stays lit
+            if ((mm.emissiveIntensity ?? 0) > 0) emissiveMats += 1;
           }
         }
       });
       scene.add(kit);
       greybox.visible = false;
-      // kit product nodes replace matching greybox products; missing ones are re-attached from greybox
+      scene.remove(greybox);
+      bulbHolder.visible = false;
+      outsideSign.visible = false;
+      // greybox product roots must leave the raycast list together with the greybox
+      tapRoots.length = 0;
       for (const [skuId, node] of productNodes) {
-        const kitProd = byName.get(`product_${skuId}`);
-        if (kitProd) {
-          node.kitNode = kitProd;
-          const box3 = new THREE.Box3().setFromObject(kitProd);
-          const center = new THREE.Vector3();
-          const size = new THREE.Vector3();
-          box3.getCenter(center);
-          box3.getSize(size);
-          node.label.position.set(center.x, box3.max.y + 0.22, center.z + 0.05);
-          scene.add(node.label);
-          tapRoots.push(kitProd);
-          node.root.visible = false;
-        } else {
-          // keep the placeholder product from the greybox layout
-          greybox.remove(node.root, node.label);
-          node.root.visible = true;
-          scene.add(node.root, node.label);
-        }
-      }
-      // keep placeholder bulbs/labels visible only if kit didn't contain anything at all
-      if (byName.size < 3) {
-        greybox.visible = true;
+        const kitProd = byName.get(`product_${skuId}`)!;
+        node.kitNode = kitProd;
+        const box3 = new THREE.Box3().setFromObject(kitProd);
+        const center = new THREE.Vector3();
+        box3.getCenter(center);
+        node.label.position.set(center.x, box3.max.y + 0.22, center.z + 0.05);
+        scene.add(node.label);
+        tapRoots.push(kitProd);
+        node.root.visible = false;
       }
       venue.kitMounted = true;
-    } catch {
-      // invalid/partial GLB: keep greybox
+      console.info(`[warung] kit.glb terpasang (${byName.size} node, ${emissiveMats} material emissive)`);
+    } catch (err) {
+      console.warn('[warung] kit.glb gagal dimuat, tetap greybox:', err);
       venue.kitMounted = false;
     }
   }
@@ -495,10 +579,8 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
 
   function addCustomer(id: number, order: string[], patience: number): CustomerView {
     const slot = customers.filter((c) => c.state !== 'leaving').length % 2;
-    const portrait = camera.aspect < 1;
-    // foreground slots beside/below the shelf view so customers never cover products
-    const sx = (portrait ? 0.34 : SLOT_X[0]) * (slot === 0 ? 1 : -1);
-    const sz = portrait ? 0.92 : SLOT_Z;
+    // waiting spots in front of the counter (contract: slot 0 = 1.7, 0, 0.9)
+    const [sx, sz] = SLOT_POS[slot];
     const group = new THREE.Group();
     group.name = `customer_${id}`;
     const color = CUSTOMER_COLORS[id % CUSTOMER_COLORS.length];
@@ -514,7 +596,7 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     hair.position.y = 1.5;
     group.add(body, head, hair);
     group.scale.setScalar(0.85);
-    group.position.set(0, 0, 3.4);
+    group.position.set(DOOR_X, 0, 3.2); // outside, enters through the door at x ≈ 2.35
     scene.add(group);
 
     const bubbleTex = canvasTexture(512, 156, () => {});
@@ -534,7 +616,7 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       group,
       bubble,
       slot,
-      path: [new THREE.Vector3(0, 0, 2.6), new THREE.Vector3(0, 0, 1.5), new THREE.Vector3(sx, 0, sz)],
+      path: [new THREE.Vector3(DOOR_X, 0, 2.55), new THREE.Vector3(DOOR_X, 0, 1.15), new THREE.Vector3(sx, 0, sz)],
       speed: 1.55,
       expired: false,
       bodyColor: color,
@@ -551,9 +633,11 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     if (!view || view.state === 'leaving') return;
     view.state = 'leaving';
     view.bubble.visible = false;
-    const out = [new THREE.Vector3(0, 0, 1.9), new THREE.Vector3(0, 0, 4.0)];
     const from = view.group.position.clone();
-    view.path = from.z > 1.5 ? out : [new THREE.Vector3(from.x, 0, Math.max(from.z, 0.7)), new THREE.Vector3(0, 0, 1.7), new THREE.Vector3(0, 0, 4.0)];
+    view.path =
+      from.z > 1.18
+        ? [new THREE.Vector3(DOOR_X, 0, 2.55), new THREE.Vector3(DOOR_X, 0, 4.0)]
+        : [new THREE.Vector3(DOOR_X, 0, 1.15), new THREE.Vector3(DOOR_X, 0, 2.55), new THREE.Vector3(DOOR_X, 0, 4.0)];
     view.speed = fast ? 2.6 : 1.7;
   }
 
@@ -649,10 +733,26 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
     }
     if (bestCust) return { type: 'customer', id: bestCust.id };
 
-    // raycaster first
+    const prods = productScreenPositions();
+    const nearestProduct = (tolerance: number): string | null => {
+      let best: { id: string; d: number } | null = null;
+      for (const p of prods) {
+        if (!p.visible) continue;
+        const d = Math.hypot(p.x - clientX, p.y - clientY);
+        if (d <= tolerance && (!best || d < best.d)) best = { id: p.id, d };
+      }
+      return best?.id ?? null;
+    };
+
+    // 1) tap near a product's projected anchor/label: nearest visible product wins,
+    //    even when the 3D meshes overlap on screen from this camera angle.
+    const near = nearestProduct(Math.max(30, Math.min(w, h) * 0.085));
+    if (near) return { type: 'product', id: near };
+
+    // 2) otherwise pick the mesh under the finger via raycast (visible ancestors only)
     pointer.set(((clientX - rect.left) / w) * 2 - 1, -((clientY - rect.top) / h) * 2 + 1);
     raycaster.setFromCamera(pointer, camera);
-    const hit = raycaster.intersectObjects(tapRoots, true).find((i) => i.object.visible);
+    const hit = raycaster.intersectObjects(tapRoots, true).find((i) => isEffectivelyVisible(i.object));
     if (hit) {
       let o: THREE.Object3D | null = hit.object;
       while (o) {
@@ -666,15 +766,9 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
         o = o.parent;
       }
     }
-    // screen-space fallback: nearest product within a wide touch radius
-    let best: { id: string; d: number } | null = null;
-    const prods = productScreenPositions();
-    for (const p of prods) {
-      if (!p.visible) continue;
-      const d = Math.hypot(p.x - clientX, p.y - clientY);
-      if (d <= Math.max(34, Math.min(w, h) * 0.08) && (!best || d < best.d)) best = { id: p.id, d };
-    }
-    return best ? { type: 'product', id: best.id } : null;
+    // 3) wide screen-space fallback for imprecise taps
+    const wide = nearestProduct(Math.max(46, Math.min(w, h) * 0.12));
+    return wide ? { type: 'product', id: wide } : null;
   }
 
   function productScreenPositions(): { id: string; x: number; y: number; visible: boolean }[] {
@@ -683,10 +777,9 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       const node = productNodes.get(sku.id)!;
       const target = node.kitNode ?? node.root;
       target.getWorldPosition(v);
-      if (target === node.kitNode) v.y += 0.12;
-      else v.y += 0.14;
+      v.y += node.kitNode ? 0.12 : 0.14;
       const p = project(v);
-      return { id: sku.id, x: p.x, y: p.y, visible: p.visible && node.root.visible !== false };
+      return { id: sku.id, x: p.x, y: p.y, visible: p.visible && isEffectivelyVisible(target) };
     });
   }
 
@@ -736,8 +829,9 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
-      // portrait needs a much wider vertical FOV so the 5-column shelf still fits
-      camera.fov = camera.aspect < 1 ? 55 + (1 - camera.aspect) * 95 : 55;
+      // portrait uses a wider vertical FOV so the shelf row + customer still fit
+      applyCameraPreset(camera.aspect < 1);
+      camera.fov = camera.aspect < 1 ? 55 + (1 - camera.aspect) * 116 : 64;
       camera.updateProjectionMatrix();
     },
     render() {

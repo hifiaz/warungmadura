@@ -68,6 +68,8 @@ export interface GameState {
   clock: number;
   servedToday: number;
   lostToday: number;
+  /** total customers scheduled for the current day (snapshot, so summary upgrades don't reopen the day) */
+  dayCustomers: number;
   servedTotal: number;
   earnedToday: number;
   bestDay: number;
@@ -89,6 +91,7 @@ export function newGame(preservedBestDay = 0): GameState {
     clock: 0,
     servedToday: 0,
     lostToday: 0,
+    dayCustomers: BASE_CUSTOMERS,
     servedTotal: 0,
     earnedToday: 0,
     bestDay: Math.max(1, Math.floor(preservedBestDay) || 0),
@@ -194,7 +197,7 @@ export function loseCustomer(state: GameState): void {
 }
 
 export function remainingCustomers(state: GameState): number {
-  return Math.max(0, customersPerDay(state) - state.servedToday - state.lostToday);
+  return Math.max(0, state.dayCustomers - state.servedToday - state.lostToday);
 }
 
 export function isDayComplete(state: GameState): boolean {
@@ -212,12 +215,14 @@ export function nextDay(state: GameState): void {
   state.clock = 0;
   state.servedToday = 0;
   state.lostToday = 0;
+  state.dayCustomers = customersPerDay(state);
   state.earnedToday = 0;
 }
 
 export function clockLabel(clockSeconds: number): string {
   // shift opens at 18:00; one game hour = 60 real seconds
-  const totalMinutes = Math.floor((18 * 60 + Math.max(0, clockSeconds) / 60) % 1440);
+  const safe = Number.isFinite(clockSeconds) ? Math.max(0, clockSeconds) : 0;
+  const totalMinutes = Math.floor((18 * 60 + safe / 60) % 1440);
   const hh = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
   const mm = String(totalMinutes % 60).padStart(2, '0');
   return `${hh}:${mm}`;
@@ -245,14 +250,23 @@ export function migrateSave(raw: unknown): GameState {
   const upgrades: Upgrades = { shelf: 0, customers: 0, patience: 0, price: 0 };
   for (const def of UPGRADES) upgrades[def.id] = finiteInt(upRaw[def.id], 0, 0, def.max);
   const day = finiteInt(r.day, 1, 1);
+  const servedToday = finiteInt(r.servedToday, 0, 0);
+  const lostToday = finiteInt(r.lostToday, 0, 0);
+  const defaultDayCustomers = BASE_CUSTOMERS + upgrades.customers;
   return {
     version: SAVE_VERSION,
     money: finiteInt(r.money, 0, 0),
     hearts: finiteInt(r.hearts, MAX_HEARTS, 0, MAX_HEARTS),
     day,
     clock: typeof r.clock === 'number' && Number.isFinite(r.clock) ? Math.max(0, r.clock) : 0,
-    servedToday: finiteInt(r.servedToday, 0, 0),
-    lostToday: finiteInt(r.lostToday, 0, 0),
+    servedToday,
+    lostToday,
+    // legacy saves had no dayCustomers: preserve a day that was already complete under the old rule
+    dayCustomers: finiteInt(
+      r.dayCustomers,
+      defaultDayCustomers,
+      1,
+    ),
     servedTotal: finiteInt(r.servedTotal, 0, 0),
     earnedToday: finiteInt(r.earnedToday, 0, 0),
     bestDay: Math.max(day, finiteInt(r.bestDay, 1, 1)),

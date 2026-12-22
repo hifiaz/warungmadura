@@ -1,15 +1,13 @@
 import { Vector3 } from 'three';
 import './style.css';
-import { createVenue, type TapHit } from './scene';
+import { createVenue, type CustomerView, type TapHit } from './scene';
 import {
   MAX_HEARTS,
   SAVE_KEY,
-  SKUS,
   UPGRADES,
   buyUpgrade,
   cartTotal,
   clockLabel,
-  customersPerDay,
   hasProgress,
   isDayComplete,
   isGameOver,
@@ -93,6 +91,9 @@ let nextCustomerId = 1;
 let clockAcc = 0;
 let saveAcc = 0;
 let toastTimer = 0;
+/** customer explicitly chosen with a tap (or the last SERAHKAN target) */
+let serveTargetId: number | null = null;
+let lastServeSig = '';
 
 function persist(): void {
   writeSave(storage, state, SAVE_KEY);
@@ -122,7 +123,21 @@ function updateHud(): void {
   hClock.textContent = clockLabel(state.clock);
   hMoney.textContent = rupiah(state.money);
   hHearts.textContent = '❤'.repeat(state.hearts) + '♡'.repeat(Math.max(0, MAX_HEARTS - state.hearts));
-  hTarget.textContent = `${state.servedToday + state.lostToday}/${customersPerDay(state)}`;
+  hTarget.textContent = `${state.servedToday + state.lostToday}/${state.dayCustomers}`;
+}
+
+/** The customer SERAHKAN will serve: last tapped customer, else the first waiting one. */
+function serveTarget(): CustomerView | undefined {
+  if (serveTargetId != null) {
+    const c = venue.customer(serveTargetId);
+    if (c && c.state === 'waiting' && !c.expired) return c;
+  }
+  return venue.firstWaitingCustomer();
+}
+
+function serveSignature(): string {
+  const t = serveTarget();
+  return t ? `${t.id}:${t.order.join(',')}` : '';
 }
 
 function renderCart(): void {
@@ -131,12 +146,15 @@ function renderCart(): void {
     return `<button class="cart-chip" data-cart="${i}" aria-label="Hapus ${name}">${name}</button>`;
   }).join('');
   const total = rupiah(cartTotal(cart, state));
+  const target = serveTarget();
+  const targetText = target ? target.order.map((id) => skuById(id)?.name ?? id).join(' + ') : '';
+  lastServeSig = serveSignature();
   cartEl.innerHTML = `
     <div class="cart-items">${chips || '<span class="cart-empty">Keranjang kosong — tap barang di rak</span>'}</div>
     <div class="cart-foot">
       <span>Total <b>${total}</b></span>
       <button class="btn ghost" data-cart-act="clear" ${cart.length ? '' : 'disabled'}>Kosongkan</button>
-      <button class="btn primary serve" data-cart-act="serve" ${cart.length ? '' : 'disabled'}>SERAHKAN</button>
+      <button class="btn primary serve" data-cart-act="serve" ${cart.length ? '' : 'disabled'} title="${targetText ? 'Untuk pesanan ' + targetText : 'Pilih pelanggan'}"}>SERAHKAN${targetText ? ` → ${targetText}` : ''}</button>
     </div>`;
 }
 
@@ -157,11 +175,12 @@ cartEl.addEventListener('click', (e) => {
     cart = [];
     renderCart();
   } else if (act === 'serve') {
-    const target = venue.firstWaitingCustomer();
+    const target = serveTarget();
     if (!target) {
       toast(venue.customers.some((c) => c.state === 'entering') ? 'Tunggu pelanggan sampai di kasir' : 'Belum ada pelanggan menunggu');
       return;
     }
+    serveTargetId = target.id;
     submitTo(target.id);
   }
 });
@@ -213,6 +232,8 @@ function updateTags(): void {
       tagEls.delete(id);
     }
   }
+  const sig = serveSignature();
+  if (sig !== lastServeSig) renderCart();
 }
 
 // ---------------------------------------------------------------- overlay screens
@@ -258,17 +279,20 @@ function upgradeRows(): string {
   }).join('');
 }
 
+function summaryGridHtml(): string {
+  return `
+      <div><span>Pendapatan hari ini</span><b>${rupiah(state.earnedToday)}</b></div>
+      <div><span>Pelanggan dilayani</span><b>${state.servedToday}/${state.dayCustomers}</b></div>
+      <div><span>Uang di laci</span><b>${rupiah(state.money)}</b></div>
+      <div><span>Hati tersisa</span><b>${'❤'.repeat(state.hearts) || '—'}</b></div>`;
+}
+
 function showSummary(): void {
   running = false;
   showOverlay(`<div class="card summary">
     <div class="ov-kicker">HARI ${state.day} SELESAI</div>
     <h2>Warung tutup, buku kas ditutup!</h2>
-    <div class="sum-grid">
-      <div><span>Pendapatan hari ini</span><b>${rupiah(state.earnedToday)}</b></div>
-      <div><span>Pelanggan dilayani</span><b>${state.servedToday}/${customersPerDay(state)}</b></div>
-      <div><span>Uang di laci</span><b>${rupiah(state.money)}</b></div>
-      <div><span>Hati tersisa</span><b>${'❤'.repeat(state.hearts) || '—'}</b></div>
-    </div>
+    <div class="sum-grid">${summaryGridHtml()}</div>
     <h3>Belanja Upgrade</h3>
     <div class="upg-list">${upgradeRows()}</div>
     <button class="btn primary big" data-ov="next-day">BUKA HARI ${state.day + 1} →</button>
@@ -305,7 +329,7 @@ overlayEl.addEventListener('click', (e) => {
       const card = overlayEl.querySelector('.summary');
       if (card) {
         const grid = overlayEl.querySelector('.sum-grid');
-        if (grid) grid.querySelectorAll('div')[2].querySelector('b')!.textContent = rupiah(state.money);
+        if (grid) grid.innerHTML = summaryGridHtml();
         const list = overlayEl.querySelector('.upg-list');
         if (list) list.innerHTML = upgradeRows();
       }
@@ -344,6 +368,7 @@ overlayEl.addEventListener('click', (e) => {
 function startDay(): void {
   venue.clearCustomers();
   cart = [];
+  serveTargetId = null;
   remainingSpawns = remainingCustomers(state);
   spawnTimer = 0.6;
   nextCustomerId = 1;
@@ -379,6 +404,7 @@ function checkFlow(): void {
 function handleTimeout(id: number): void {
   const view = venue.customer(id);
   if (!view || view.state === 'leaving') return;
+  if (serveTargetId === id) serveTargetId = null;
   venue.fleeCustomer(id);
   loseCustomer(state);
   toast('Pelanggan kabur! −1 hati', 1800);
@@ -401,6 +427,7 @@ function submitTo(customerId: number): void {
   const res = serveCart(state, cart, view.order);
   if (res.ok) {
     venue.serveCustomer(customerId);
+    if (serveTargetId === customerId) serveTargetId = null;
     cart = [];
     renderCart();
     toast(`Lunas! +${rupiah(res.payout)} (termasuk tip ${rupiah(res.tip)})`, 2000);
@@ -434,6 +461,7 @@ function onTap(hit: TapHit | null): void {
     renderCart();
     toast(`+ ${sku.name}`, 900);
   } else {
+    serveTargetId = hit.id; // SERAHKAN now points at the customer that was tapped
     submitTo(hit.id);
   }
 }
@@ -492,7 +520,7 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('beforeunload', persist);
 
-// debug/testing hook (read-only telemetry + scene handle for Playwright probes)
+// debug/testing hook: dev builds only (stripped from production bundle)
 interface WarungDebug {
   state: GameState;
   cart: string[];
@@ -502,19 +530,21 @@ interface WarungDebug {
   productPositions(): { id: string; x: number; y: number; visible: boolean }[];
   customerPos(id: number): { x: number; y: number; visible: boolean } | null;
 }
-(window as unknown as { __warung: WarungDebug }).__warung = {
-  get state() { return state; },
-  get cart() { return cart; },
-  get running() { return running; },
-  get overlayOpen() { return overlayOpen; },
-  venue,
-  productPositions: () => venue.productScreenPositions(),
-  customerPos: (id: number) => {
-    const c = venue.customer(id);
-    if (!c) return null;
-    tmpV.set(c.group.position.x, 0.9, c.group.position.z);
-    return venue.project(tmpV);
-  },
-};
+if (import.meta.env.DEV) {
+  (window as unknown as { __warung: WarungDebug }).__warung = {
+    get state() { return state; },
+    get cart() { return cart; },
+    get running() { return running; },
+    get overlayOpen() { return overlayOpen; },
+    venue,
+    productPositions: () => venue.productScreenPositions(),
+    customerPos: (id: number) => {
+      const c = venue.customer(id);
+      if (!c) return null;
+      tmpV.set(c.group.position.x, 0.9, c.group.position.z);
+      return venue.project(tmpV);
+    },
+  };
+}
 
 boot();

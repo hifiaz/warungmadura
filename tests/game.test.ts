@@ -178,11 +178,35 @@ describe('hearts, day completion and game over', () => {
     expect(st.lostToday).toBe(4);
   });
 
-  it('larger crowd upgrade adds customers per day', () => {
+  it('larger crowd upgrade adds customers per day (from the next day snapshot)', () => {
     const st = newGame();
     st.upgrades.customers = 2;
     expect(customersPerDay(st)).toBe(BASE_CUSTOMERS + 2);
+    // the current day keeps its scheduled count; the next day uses the new total
+    expect(remainingCustomers(st)).toBe(BASE_CUSTOMERS);
+    nextDay(st);
+    expect(st.dayCustomers).toBe(BASE_CUSTOMERS + 2);
     expect(remainingCustomers(st)).toBe(5);
+  });
+
+  it('buying the crowd upgrade on the summary screen keeps the day complete', () => {
+    const st = newGame();
+    for (let i = 0; i < BASE_CUSTOMERS; i++) serveCart(st, ['kopi'], ['kopi']);
+    expect(isDayComplete(st)).toBe(true);
+    st.money = 100000;
+    expect(buyUpgrade(st, 'customers').ok).toBe(true);
+    expect(customersPerDay(st)).toBe(BASE_CUSTOMERS + 1);
+    expect(isDayComplete(st)).toBe(true); // day stays closed, no extra customer spawns
+    expect(remainingCustomers(st)).toBe(0);
+    // survives save/load at the summary screen
+    const store = memStorage();
+    writeSave(store, st);
+    const loaded = loadSave(store)!;
+    expect(loaded.dayCustomers).toBe(BASE_CUSTOMERS);
+    expect(isDayComplete(loaded)).toBe(true);
+    nextDay(loaded);
+    expect(loaded.dayCustomers).toBe(BASE_CUSTOMERS + 1);
+    expect(isDayComplete(loaded)).toBe(false);
   });
 });
 
@@ -290,5 +314,37 @@ describe('next day, clock and persistence', () => {
     expect(loadSave(store)).toMatchObject({ money: 5000, day: 2, hearts: 1, version: SAVE_VERSION });
     // serialize always writes the current schema version
     expect(JSON.parse(serializeSave(newGame())).version).toBe(SAVE_VERSION);
+  });
+});
+
+describe('edge inputs and legacy migration', () => {
+  it('clockLabel guards non-finite and negative values', () => {
+    expect(clockLabel(0)).toBe('18:00');
+    expect(clockLabel(NaN)).toBe('18:00');
+    expect(clockLabel(Infinity)).toBe('18:00');
+    expect(clockLabel(-Infinity)).toBe('18:00');
+    expect(clockLabel(-50)).toBe('18:00');
+    expect(clockLabel(60)).toBe('18:01');
+    expect(clockLabel(3600)).toBe('19:00');
+  });
+
+  it('migrateSave repairs non-finite clock and fills missing dayCustomers', () => {
+    const bad = migrateSave({ clock: 'oops', day: 2, servedToday: 1, upgrades: { customers: 1, shelf: 99 } });
+    expect(bad.clock).toBe(0);
+    expect(bad.day).toBe(2);
+    expect(bad.upgrades.shelf).toBe(2);
+    expect(bad.dayCustomers).toBe(BASE_CUSTOMERS + 1);
+    expect(migrateSave({ clock: Infinity }).clock).toBe(0);
+    expect(migrateSave({ clock: NaN }).clock).toBe(0);
+    expect(migrateSave({ dayCustomers: 4, servedToday: 1 }).dayCustomers).toBe(4);
+    expect(migrateSave({ dayCustomers: -3 }).dayCustomers).toBe(1);
+  });
+
+  it('hearts 0/negative saves load as game over', () => {
+    expect(isGameOver(migrateSave({ hearts: 0 }))).toBe(true);
+    expect(isGameOver(migrateSave({ hearts: -5 }))).toBe(true);
+    expect(migrateSave({ hearts: -5 }).hearts).toBe(0);
+    expect(isGameOver(migrateSave({ hearts: 99 }))).toBe(false);
+    expect(migrateSave({ hearts: 99 }).hearts).toBe(MAX_HEARTS);
   });
 });
