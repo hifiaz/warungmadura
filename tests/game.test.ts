@@ -3,6 +3,7 @@ import {
   BASE_CUSTOMERS,
   BASE_PATIENCE,
   BASE_STOCKED,
+  MAX_CUSTOMERS_PER_DAY,
   MAX_HEARTS,
   SAVE_KEY,
   SAVE_VERSION,
@@ -314,6 +315,24 @@ describe('next day, clock and persistence', () => {
     expect(loadSave(store)).toMatchObject({ money: 5000, day: 2, hearts: 1, version: SAVE_VERSION });
     // serialize always writes the current schema version
     expect(JSON.parse(serializeSave(newGame())).version).toBe(SAVE_VERSION);
+  });
+});
+
+describe('dayCustomers clamp (corrupt saves cannot soft-lock the day)', () => {
+  it('clamps dayCustomers to 1..MAX_CUSTOMERS_PER_DAY', () => {
+    expect(MAX_CUSTOMERS_PER_DAY).toBe(6);
+    expect(migrateSave({ dayCustomers: 999 }).dayCustomers).toBe(6);
+    expect(migrateSave({ dayCustomers: 999, upgrades: { customers: 0 } }).dayCustomers).toBe(6);
+    expect(migrateSave({ dayCustomers: 1e9 }).dayCustomers).toBe(MAX_CUSTOMERS_PER_DAY);
+    expect(migrateSave({ dayCustomers: 0 }).dayCustomers).toBe(1);
+    expect(migrateSave({ dayCustomers: -8 }).dayCustomers).toBe(1);
+    expect(migrateSave({ dayCustomers: 4, upgrades: { customers: 1 } }).dayCustomers).toBe(4);
+    expect(migrateSave({ dayCustomers: '5' }).dayCustomers).toBe(5);
+    // a corrupt giant value still allows the day to complete once served
+    const s = migrateSave({ dayCustomers: 999, servedToday: 0 });
+    expect(isDayComplete(s)).toBe(false);
+    s.servedToday = MAX_CUSTOMERS_PER_DAY;
+    expect(isDayComplete(s)).toBe(true);
   });
 });
 

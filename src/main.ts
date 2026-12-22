@@ -1,5 +1,8 @@
 import { Vector3 } from 'three';
+import { App } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import './style.css';
+import { audioGateState, ensureAudioContext, setAudioSuspended } from './audio';
 import { createVenue, type CustomerView, type TapHit } from './scene';
 import {
   MAX_HEARTS,
@@ -67,7 +70,7 @@ app.innerHTML = `
     <div class="cart" id="cart"></div>
   </div>
   <div id="toast" class="toast" role="status"></div>
-  <div id="overlay" class="overlay"></div>
+  <div id="overlay" class="overlay" role="dialog" aria-modal="true" aria-label="Menu Warung Madura 3D" tabindex="-1"></div>
 `;
 
 const canvas = document.getElementById('venue') as HTMLCanvasElement;
@@ -144,27 +147,9 @@ window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', () => window.setTimeout(resize, 120));
 window.visualViewport?.addEventListener('resize', resize);
 
-// ---------------------------------------------------------------- audio gate
-// Sound is suspended whenever the pause menu is open (the game currently has no
-// music loop; any <audio>/<video> elements and registered AudioContexts obey it).
-const audioContexts: AudioContext[] = [];
-function setAudioPaused(suspended: boolean): void {
-  for (const el of Array.from(document.querySelectorAll<HTMLMediaElement>('audio, video'))) {
-    try {
-      if (suspended) el.pause();
-    } catch {
-      // ignore media errors
-    }
-  }
-  for (const ctx of audioContexts) {
-    try {
-      if (suspended) void ctx.suspend();
-      else if (ctx.state === 'suspended') void ctx.resume();
-    } catch {
-      // ignore audio context errors
-    }
-  }
-}
+// First user gesture: create the game's AudioContext inside the gesture so the
+// pause gate has a real context to suspend/resume.
+window.addEventListener('pointerdown', () => { ensureAudioContext(); }, { once: true, passive: true });
 
 // ---------------------------------------------------------------- HUD
 function updateHud(): void {
@@ -192,7 +177,7 @@ function serveSignature(): string {
 function renderCart(): void {
   const chips = cart.map((id, i) => {
     const name = skuById(id)?.name ?? id;
-    return `<button class="cart-chip" data-cart="${i}" aria-label="Hapus ${name}">${name}</button>`;
+    return `<button type="button" class="cart-chip" data-cart="${i}" aria-label="Hapus ${name}">${name}</button>`;
   }).join('');
   const total = rupiah(cartTotal(cart, state));
   const target = serveTarget();
@@ -202,8 +187,8 @@ function renderCart(): void {
     <div class="cart-items">${chips || '<span class="cart-empty">Keranjang kosong — tap barang di rak</span>'}</div>
     <div class="cart-foot">
       <span>Total <b>${total}</b></span>
-      <button class="btn ghost" data-cart-act="clear" ${cart.length ? '' : 'disabled'}>Kosongkan</button>
-      <button class="btn primary serve" data-cart-act="serve" ${cart.length ? '' : 'disabled'} title="${targetText ? 'Untuk pesanan ' + targetText : 'Pilih pelanggan'}"}>SERAHKAN${targetText ? ` → ${targetText}` : ''}</button>
+      <button type="button" class="btn ghost" data-cart-act="clear" ${cart.length ? '' : 'disabled'}>Kosongkan</button>
+      <button type="button" class="btn primary serve" data-cart-act="serve" ${cart.length ? '' : 'disabled'} title="${targetText ? 'Untuk pesanan ' + targetText : 'Pilih pelanggan'}"}>SERAHKAN${targetText ? ` → ${targetText}` : ''}</button>
     </div>`;
 }
 
@@ -300,15 +285,33 @@ function updateTags(): void {
 }
 
 // ---------------------------------------------------------------- overlay screens
+let lastFocused: HTMLElement | null = null;
+function rememberFocus(): void {
+  const ae = document.activeElement;
+  if (ae instanceof HTMLElement && ae !== document.body && !overlayEl.contains(ae)) lastFocused = ae;
+}
+/** Move keyboard/screen-reader focus into the open dialog (first enabled control, else the dialog itself). */
+function focusOverlay(): void {
+  if (!overlayOpen) return;
+  const target =
+    overlayEl.querySelector<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])') ??
+    overlayEl;
+  target.focus({ preventScroll: true });
+}
 function showOverlay(html: string): void {
+  if (!overlayOpen) rememberFocus();
   overlayOpen = true;
   overlayEl.innerHTML = html;
   overlayEl.classList.add('show');
+  focusOverlay();
 }
 function hideOverlay(): void {
   overlayOpen = false;
   overlayEl.classList.remove('show');
   overlayEl.innerHTML = '';
+  const restore = lastFocused;
+  lastFocused = null;
+  if (restore && document.contains(restore) && !(restore as HTMLButtonElement).disabled) restore.focus({ preventScroll: true });
 }
 
 // ---------------------------------------------------------------- pause menu
@@ -318,21 +321,23 @@ function renderPauseCard(): void {
     <div class="ov-kicker">JEDA · HARI ${state.day}</div>
     <h2>Warung tutup sebentar…</h2>
     <p>Jam ${clockLabel(state.clock)} · ${rupiah(state.money)} · pelanggan ${state.servedToday + state.lostToday}/${state.dayCustomers}</p>
-    <button class="btn primary big" data-pause="resume">▶ RESUME</button>
-    <button class="btn ghost ${pending === 'restart' ? 'confirm' : ''}" data-pause="restart">${pauseActionLabel(pauseState, 'restart')}</button>
-    <button class="btn ghost danger ${pending === 'quit' ? 'confirm' : ''}" data-pause="quit">${pauseActionLabel(pauseState, 'quit')}</button>
+    <button type="button" class="btn primary big" data-pause="resume">▶ RESUME</button>
+    <button type="button" class="btn ghost ${pending === 'restart' ? 'confirm' : ''}" data-pause="restart">${pauseActionLabel(pauseState, 'restart')}</button>
+    <button type="button" class="btn ghost danger ${pending === 'quit' ? 'confirm' : ''}" data-pause="quit">${pauseActionLabel(pauseState, 'quit')}</button>
   </div>`;
+  focusOverlay();
 }
 
 /** Open the in-match pause menu: freezes the loop/input (overlayOpen) + suspends audio. */
 function openPauseMenu(): void {
   if (paused || !running || overlayOpen) return;
+  rememberFocus();
   openPause(pauseState);
   paused = true;
   overlayOpen = true;
   overlayEl.classList.add('show');
   renderPauseCard();
-  setAudioPaused(true);
+  setAudioSuspended(true);
 }
 
 function closePauseMenu(): void {
@@ -340,7 +345,7 @@ function closePauseMenu(): void {
   closePause(pauseState);
   paused = false;
   hideOverlay();
-  setAudioPaused(false);
+  setAudioSuspended(false);
 }
 
 function autoPauseIfHidden(): void {
@@ -358,8 +363,8 @@ function showTutorialStep(): void {
     <h2>${p.step.title}</h2>
     <p>${p.step.body}</p>
     <div class="tut-actions">
-      <button class="btn ghost" data-tut="skip">LEWATI</button>
-      <button class="btn primary" data-tut="next">${p.primaryLabel}</button>
+      <button type="button" class="btn ghost" data-tut="skip">LEWATI</button>
+      <button type="button" class="btn primary" data-tut="next">${p.primaryLabel}</button>
     </div>
   </div>`);
 }
@@ -389,8 +394,8 @@ function showStart(): void {
       <li>Sabar habis = pelanggan kabur, −1 hati. 3 hati habis = game over.</li>
       <li>Setelah semua pelanggan hari itu, belanja upgrade lalu buka hari berikutnya.</li>
     </ul>
-    <button class="btn primary big" data-ov="start">${cont ? `LANJUTKAN HARI ${state.day} →` : 'MULAI JUALAN →'}</button>
-    ${cont ? '<button class="btn ghost" data-ov="reset">Mulai ulang dari Hari 1</button>' : ''}
+    <button type="button" class="btn primary big" data-ov="start">${cont ? `LANJUTKAN HARI ${state.day} →` : 'MULAI JUALAN →'}</button>
+    ${cont ? '<button type="button" class="btn ghost" data-ov="reset">Mulai ulang dari Hari 1</button>' : ''}
   </div>`);
 }
 
@@ -400,7 +405,7 @@ function upgradeRows(): string {
     const maxed = lvl >= u.max;
     const cost = upgradeCost(u.id, lvl);
     const affordable = state.money >= cost;
-    return `<button class="upg ${maxed ? '' : affordable ? '' : 'cant'}" data-upgrade="${u.id}" ${maxed ? 'disabled' : ''}>
+    return `<button type="button" class="upg ${maxed ? '' : affordable ? '' : 'cant'}" data-upgrade="${u.id}" ${maxed ? 'disabled' : ''}>
       <span class="upg-info"><b>${u.name}<em>Lv ${lvl}/${u.max}</em></b><small>${u.desc}</small></span>
       <span class="upg-price">${maxed ? 'MAX' : rupiah(cost)}</span>
     </button>`;
@@ -423,7 +428,7 @@ function showSummary(): void {
     <div class="sum-grid">${summaryGridHtml()}</div>
     <h3>Belanja Upgrade</h3>
     <div class="upg-list">${upgradeRows()}</div>
-    <button class="btn primary big" data-ov="next-day">BUKA HARI ${state.day + 1} →</button>
+    <button type="button" class="btn primary big" data-ov="next-day">BUKA HARI ${state.day + 1} →</button>
   </div>`);
 }
 
@@ -440,7 +445,7 @@ function showGameOver(): void {
       <div><span>Pendapatan hari ini</span><b>${rupiah(state.earnedToday)}</b></div>
       <div><span>Uang di laci</span><b>${rupiah(state.money)}</b></div>
     </div>
-    <button class="btn primary big" data-ov="restart">MULAI BARU →</button>
+    <button type="button" class="btn primary big" data-ov="restart">MULAI BARU →</button>
   </div>`);
 }
 
@@ -453,6 +458,7 @@ overlayEl.addEventListener('click', (e) => {
     const res = tapPauseAction(pauseState, action);
     if (res === 'confirm') {
       renderPauseCard();
+      overlayEl.querySelector<HTMLElement>(`[data-pause="${action}"]`)?.focus({ preventScroll: true });
       pauseConfirmTimer = window.setTimeout(() => {
         if (!paused) return;
         resetPauseConfirm(pauseState);
@@ -524,22 +530,32 @@ overlayEl.addEventListener('click', (e) => {
       startDay();
     }
   } else if (act === 'reset') {
-    state = newGame(state.bestDay, true);
+    state = newGame(state.bestDay, state.tutorialSeen);
     venue.setStocked(stockedSkus(state).length);
     persist();
-    hideOverlay();
-    startDay();
+    if (shouldShowTutorial(state)) showTutorial();
+    else {
+      hideOverlay();
+      startDay();
+    }
   } else if (act === 'next-day') {
+    // legacy saves can boot straight into summary: still run the onboarding once
     nextDay(state);
     persist();
-    hideOverlay();
-    startDay();
+    if (shouldShowTutorial(state)) showTutorial();
+    else {
+      hideOverlay();
+      startDay();
+    }
   } else if (act === 'restart') {
-    state = newGame(Math.max(state.bestDay, state.day), true);
+    state = newGame(Math.max(state.bestDay, state.day), state.tutorialSeen);
     venue.setStocked(stockedSkus(state).length);
     persist();
-    hideOverlay();
-    startDay();
+    if (shouldShowTutorial(state)) showTutorial();
+    else {
+      hideOverlay();
+      startDay();
+    }
   }
 });
 
@@ -709,17 +725,17 @@ document.addEventListener('visibilitychange', () => {
     autoPauseIfHidden();
   }
 });
-// Capacitor App plugin (if installed) also reports background transitions
-interface CapacitorAppLike {
-  addListener?: (event: string, cb: (status: { isActive: boolean }) => void) => unknown;
+// Native background transitions via @capacitor/app (Android/iOS). On web the
+// plugin falls back to visibilitychange, so only register it on native
+// platforms to avoid double listeners; openPauseMenu() is idempotent anyway.
+if (Capacitor.isNativePlatform()) {
+  void App.addListener('appStateChange', ({ isActive }) => {
+    if (!isActive) {
+      persist();
+      if (shouldAutoPause(running, overlayOpen, paused, true)) openPauseMenu();
+    }
+  });
 }
-const capApp = (window as unknown as { Capacitor?: { Plugins?: { App?: CapacitorAppLike } } }).Capacitor?.Plugins?.App;
-capApp?.addListener?.('appStateChange', (status) => {
-  if (!status?.isActive) {
-    persist();
-    if (shouldAutoPause(running, overlayOpen, paused, true)) openPauseMenu();
-  }
-});
 window.addEventListener('beforeunload', persist);
 
 // debug/testing hook: dev builds only (stripped from production bundle)
@@ -730,6 +746,7 @@ interface WarungDebug {
   overlayOpen: boolean;
   paused: boolean;
   tutorialStep: number;
+  audio(): { contexts: number; states: string[]; pausedMedia: number };
   venue: typeof venue;
   productPositions(): { id: string; x: number; y: number; visible: boolean }[];
   customerPos(id: number): { x: number; y: number; visible: boolean } | null;
@@ -742,6 +759,7 @@ if (import.meta.env.DEV) {
     get overlayOpen() { return overlayOpen; },
     get paused() { return paused; },
     get tutorialStep() { return tutorialStep; },
+    audio: audioGateState,
     venue,
     productPositions: () => venue.productScreenPositions(),
     customerPos: (id: number) => {

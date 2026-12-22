@@ -5,6 +5,8 @@ import {
   EXIT_OUTSIDE,
   KIT_PROP_FOOTPRINTS,
   SLOT_FALLBACKS,
+  isValidObstacleRect,
+  mergeKitObstacles,
   SLOT_MID,
   SLOT_POSITIONS,
   circleHitsRect,
@@ -129,5 +131,40 @@ describe('resolveSafeSlot (defensive kit validation)', () => {
     ];
     expect(resolveSafeSlot(0, custom, customSlots, customFallbacks)).toEqual({ slot: { x: 5, z: 5 }, shifted: true });
     expect(resolveSafeSlot(1, custom, customSlots, customFallbacks)).toEqual({ slot: { x: 3, z: 3 }, shifted: false });
+  });
+});
+
+
+describe('mergeKitObstacles (empty Box3 / missing kit props fall back to footprints)', () => {
+  it('returns every static footprint when nothing could be measured', () => {
+    const merged = mergeKitObstacles(new Map());
+    expect(merged).toEqual(KIT_PROP_FOOTPRINTS);
+  });
+
+  it('rejects NaN / inverted / zero-size measured rects and keeps the fallback', () => {
+    const bad = [
+      { id: 'stool_1', minX: NaN, maxX: 1, minZ: 0, maxZ: 1 },
+      { id: 'stool_2', minX: 2, maxX: 1, minZ: 0, maxZ: 1 },
+      { id: 'stool_3', minX: 0, maxX: 0, minZ: 0, maxZ: 1 },
+      { id: 'counter', minX: -Infinity, maxX: 1, minZ: 0, maxZ: 1 },
+    ];
+    expect(bad.every((r) => !isValidObstacleRect(r))).toBe(true);
+    const merged = mergeKitObstacles(new Map(bad.map((r) => [r.id, r])));
+    expect(merged).toEqual(KIT_PROP_FOOTPRINTS);
+    expect(merged).toHaveLength(KIT_PROP_FOOTPRINTS.length);
+  });
+
+  it('uses valid measured bboxes and fills only the missing/empty props from the fallback', () => {
+    const measured = new Map<string, RectObstacle>([
+      ['stool_1', { id: 'stool_1', minX: -2, maxX: -1, minZ: -1, maxZ: 0 }],
+      ['counter', { id: 'counter', minX: 0, maxX: 0.5, minZ: 0, maxZ: 0.5 }],
+    ]);
+    const merged = mergeKitObstacles(measured);
+    expect(merged).toHaveLength(KIT_PROP_FOOTPRINTS.length);
+    expect(merged.find((o) => o.id === 'stool_1')).toMatchObject({ minX: -2, maxX: -1, minZ: -1, maxZ: 0 });
+    expect(merged.find((o) => o.id === 'counter')).toMatchObject({ minX: 0, maxX: 0.5 });
+    expect(merged.find((o) => o.id === 'stool_2')).toEqual(KIT_PROP_FOOTPRINTS.find((o) => o.id === 'stool_2'));
+    // validation still blocks a slot once a measured prop covers it
+    expect(collisionFree({ x: -1.5, z: -0.1 }, merged)).toBe(false);
   });
 });

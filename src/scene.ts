@@ -9,12 +9,12 @@ import {
   PHASE_CLIP,
   WALK_IN_SPEED,
   WALK_OUT_SPEED,
-  findClip,
   isOneShotPhase,
   nextCharacterPhase,
   oneShotFallbackSeconds,
   parseCustomerManifest,
   pickCharacter,
+  resolveClipPlan,
   walkTimeScale,
   type CharacterClip,
   type CharacterEvent,
@@ -28,6 +28,7 @@ import {
   SLOT_POSITIONS,
   entryPath,
   exitPath,
+  mergeKitObstacles,
   resolveSafeSlot,
   type Point2,
   type RectObstacle,
@@ -321,7 +322,18 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
   const pointLights: THREE.PointLight[] = [];
 
   function buildBulbMeshes(bulbs: BulbSpec[]): void {
-    for (const old of [...bulbHolder.children]) bulbHolder.remove(old);
+    for (const old of [...bulbHolder.children]) {
+      bulbHolder.remove(old);
+      old.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        mesh.geometry.dispose();
+        // bulbMat is shared across all bulbs; only per-build cord materials are disposed
+        for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+          if (m !== bulbMat) m.dispose();
+        }
+      });
+    }
     bulbs.forEach((b, i) => {
       const g = new THREE.Group();
       g.name = b.node ?? `bulb_${i + 1}`;
@@ -358,6 +370,20 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
   }
   buildBulbMeshes(DEFAULT_BULBS);
   buildPointLights(DEFAULT_BULBS);
+
+  /** Dispose geometries/materials/textures of a removed scene subtree. */
+  function disposeObject(root: THREE.Object3D): void {
+    root.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.geometry.dispose();
+      for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        const mat = m as THREE.Material & { map?: THREE.Texture | null };
+        mat.map?.dispose();
+        mat.dispose();
+      }
+    });
+  }
 
   // bulb positions/colors are authored in lights.json (same layout as kit.glb)
   void fetch('assets/models/warung/lights.json')
@@ -568,6 +594,9 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       scene.add(kit);
       greybox.visible = false;
       scene.remove(greybox);
+      // product labels were reparented to the scene above; everything else in
+      // the greybox is unique geometry/material and can be freed now
+      disposeObject(greybox);
       bulbHolder.visible = false;
       outsideSign.visible = false;
       // greybox product roots must leave the raycast list together with the greybox
@@ -599,14 +628,18 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
   const activeSlots: Point2[] = SLOT_POSITIONS.map((s) => ({ ...s }));
 
   function kitPropObstacles(byName: Map<string, THREE.Object3D>): RectObstacle[] {
-    const out: RectObstacle[] = [];
+    // Measure the kit props, reject empty Box3 (Empty nodes without geometry)
+    // and fall back to KIT_PROP_FOOTPRINTS per prop so validation never goes
+    // silent just because a node had no measurable bbox.
+    const measured = new Map<string, RectObstacle>();
     for (const base of KIT_PROP_FOOTPRINTS) {
       const obj = byName.get(base.id);
       if (!obj) continue;
       const b = new THREE.Box3().setFromObject(obj);
-      out.push({ id: base.id, minX: b.min.x, maxX: b.max.x, minZ: b.min.z, maxZ: b.max.z });
+      if (b.isEmpty()) continue;
+      measured.set(base.id, { id: base.id, minX: b.min.x, maxX: b.max.x, minZ: b.min.z, maxZ: b.max.z });
     }
-    return out;
+    return mergeKitObstacles(measured);
   }
 
   /** Defensive: if a kit prop bbox overlaps a waiting slot, warn + move to a free fallback spot. */
@@ -802,8 +835,9 @@ export function createVenue(canvas: HTMLCanvasElement, onTap: (hit: TapHit | nul
       model.scale.multiplyScalar(picked.asset.scale ?? 1);
       const mixer = new THREE.AnimationMixer(model);
       const actions: Partial<Record<CharacterClip, THREE.AnimationAction>> = {};
+      const plan = resolveClipPlan(picked.clips);
       for (const name of ['idle', 'walk', 'order', 'pay'] as CharacterClip[]) {
-        const clip = findClip(picked.clips, name);
+        const clip = plan[name];
         if (!clip) continue;
         const action = mixer.clipAction(clip);
         if (name === 'order' || name === 'pay') {

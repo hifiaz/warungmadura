@@ -11,6 +11,7 @@ import {
   oneShotFallbackSeconds,
   parseCustomerManifest,
   pickCharacter,
+  resolveClipPlan,
   walkTimeScale,
   type CharacterPhase,
 } from '../src/core/characters';
@@ -90,6 +91,21 @@ describe('clip lookup', () => {
     expect(isOneShotPhase('walk_in')).toBe(false);
     expect(oneShotFallbackSeconds('order')).toBeGreaterThan(0);
     expect(oneShotFallbackSeconds('pay')).toBe(1.8);
+  });
+});
+
+describe('resolveClipPlan (mock GLB animation lists)', () => {
+  it('maps the four contractual clips and reports missing ones as null', () => {
+    const full = resolveClipPlan([{ name: 'idle' }, { name: 'walk' }, { name: 'order' }, { name: 'pay' }]);
+    expect(Object.values(full).every(Boolean)).toBe(true);
+    expect(full.walk?.name).toBe('walk');
+    const partial = resolveClipPlan([{ name: 'Walk' }, { name: 'idle' }]);
+    expect(partial.walk?.name).toBe('Walk');
+    expect(partial.idle?.name).toBe('idle');
+    expect(partial.order).toBeNull();
+    expect(partial.pay).toBeNull();
+    const empty = resolveClipPlan([]);
+    expect(empty).toEqual({ idle: null, walk: null, order: null, pay: null });
   });
 });
 

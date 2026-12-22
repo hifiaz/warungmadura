@@ -71,3 +71,32 @@ belum lengkap; diarsipkan ke `legacy-2d/`).
 - Prop CC0 (Poly Haven, ambientCG, Kenney) boleh; atribusi tidak wajib tapi
   dicatat di `CREDITS.md`. Mixamo (jika dipakai) royalty-free, bukan CC0.
 - Jangan pakai aset ber-brand asli (rokok/sachet) tanpa izin; pakai merek fiktif.
+
+## Catatan implementasi (pause, background, audio, save)
+
+- **Auto-pause Android**: `@capacitor/app` 9.0.3 (9.x terbaru; `@capacitor/core` 9.2.0)
+  terdaftar di `package.json` + `npx cap sync android` (`android/capacitor.settings.gradle`,
+  `android/app/capacitor.build.gradle`). `src/main.ts` memasang
+  `App.addListener('appStateChange')` hanya saat `Capacitor.isNativePlatform()`;
+  di web cukup `visibilitychange`. Keduanya memanggil `openPauseMenu()` yang
+  idempoten (guard `paused`/`overlayOpen`), jadi tidak dobel walau dua event
+  terpicu berurutan.
+- **Audio gate** (`src/audio.ts`): satu `AudioContext` dibuat lazy pada gesture
+  pertama (`pointerdown`) lewat `ensureAudioContext()`; `setAudioSuspended(true)`
+  men-suspend context yang `running` dan mem-pause `<audio>/<video>` yang sedang
+  main; `setAudioSuspended(false)` hanya me-resume context yang suspended dan
+  media yang tadi dipause gate (media yang sudah paused/ended/terlepas tidak
+  disentuh). Belum ada BGM/SFX — registry `registerAudioContext()` siap dipakai.
+- **Validasi slot kit**: `kitPropObstacles()` menolak `Box3` kosong (node Empty
+  tanpa geometry) dan `mergeKitObstacles()` mengisi tiap prop dengan
+  `KIT_PROP_FOOTPRINTS` bila hasil ukur tidak ada/tidak valid, sehingga validasi
+  slot tidak pernah mati total.
+- **Save**: `migrateSave()` meng-clamp `dayCustomers` ke `1..MAX_CUSTOMERS_PER_DAY`
+  (3 base + 3 level upgrade = 6) sehingga save korup `{dayCustomers: 999}` tidak
+  membuat hari tak pernah selesai.
+- **A11y overlay**: `#overlay` = `role="dialog" aria-modal="true" tabindex="-1"`,
+  fokus pindah ke kontrol pertama yang aktif saat overlay dibuka dan kembali ke
+  elemen sebelumnya saat ditutup; semua `<button>` memakai `type="button"`.
+- **Onboarding**: `tutorialSeen` (save v2) dicek saat mulai dari start screen,
+  reset, `next-day` (boot summary) dan `restart` (boot gameover) — save legacy
+  yang boot langsung ke summary/gameover tetap melihat tutorial sekali.

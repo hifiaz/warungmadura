@@ -65,6 +65,36 @@ export const SLOT_MID: Point2[][] = [
 /** Beyond the doorway (outside, +Z). */
 export const EXIT_OUTSIDE: Point2[] = [{ x: 2.35, z: 4.0 }];
 
+/** Finite, non-empty rect (an Empty node / zero-size Box3 is rejected). */
+export function isValidObstacleRect(rect: RectObstacle): boolean {
+  return (
+    Number.isFinite(rect.minX) &&
+    Number.isFinite(rect.maxX) &&
+    Number.isFinite(rect.minZ) &&
+    Number.isFinite(rect.maxZ) &&
+    rect.maxX > rect.minX &&
+    rect.maxZ > rect.minZ
+  );
+}
+
+/**
+ * Merge measured kit prop bboxes with the static contract footprints: any
+ * prop whose kit node is missing/empty (e.g. an Empty helper without geometry)
+ * falls back to its KIT_PROP_FOOTPRINTS rect, so slot validation never goes
+ * silent just because a bbox could not be measured.
+ */
+export function mergeKitObstacles(
+  measured: ReadonlyMap<string, RectObstacle>,
+  fallback: RectObstacle[] = KIT_PROP_FOOTPRINTS,
+): RectObstacle[] {
+  return fallback.map((base) => {
+    const m = measured.get(base.id);
+    return m && isValidObstacleRect(m)
+      ? { id: base.id, minX: m.minX, maxX: m.maxX, minZ: m.minZ, maxZ: m.maxZ }
+      : { ...base };
+  });
+}
+
 /** True when a circle (customer capsule footprint) overlaps the axis-aligned rect. */
 export function circleHitsRect(x: number, z: number, radius: number, rect: RectObstacle): boolean {
   return x + radius > rect.minX && x - radius < rect.maxX && z + radius > rect.minZ && z - radius < rect.maxZ;

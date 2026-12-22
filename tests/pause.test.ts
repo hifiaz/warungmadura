@@ -54,10 +54,10 @@ describe('pause state machine', () => {
     const st = createPauseState();
     openPause(st);
     expect(pauseActionLabel(st, 'restart')).toBe('RESTART MATCH');
-    expect(pauseActionLabel(st, 'quit')).toBe('FORFEIT / KELUAR');
+    expect(pauseActionLabel(st, 'quit')).toBe('KELUAR KE MENU');
     tapPauseAction(st, 'restart');
     expect(pauseActionLabel(st, 'restart')).toMatch(/Yakin/);
-    expect(pauseActionLabel(st, 'quit')).toBe('FORFEIT / KELUAR');
+    expect(pauseActionLabel(st, 'quit')).toBe('KELUAR KE MENU');
     resetPauseConfirm(st);
     expect(st.pendingConfirm).toBeNull();
     expect(pauseActionLabel(st, 'restart')).toBe('RESTART MATCH');

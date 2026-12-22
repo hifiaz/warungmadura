@@ -80,6 +80,8 @@ export interface GameState {
 
 export const BASE_STOCKED = 6;
 export const BASE_CUSTOMERS = 3;
+/** Highest possible dayCustomers (base + max 'customers' upgrade level). */
+export const MAX_CUSTOMERS_PER_DAY = BASE_CUSTOMERS + (UPGRADES.find((u) => u.id === 'customers')?.max ?? 0);
 export const BASE_PATIENCE = 18; // seconds
 export const TIP_BASE = 500;
 export const TIP_LARGE_ORDER = 500;
@@ -274,6 +276,7 @@ export function migrateSave(raw: unknown): GameState {
       r.dayCustomers,
       defaultDayCustomers,
       1,
+      MAX_CUSTOMERS_PER_DAY,
     ),
     servedTotal: finiteInt(r.servedTotal, 0, 0),
     earnedToday: finiteInt(r.earnedToday, 0, 0),

@@ -126,6 +126,36 @@ describe('layoutOrderTags', () => {
     }
   });
 
+  it('falls back to the full viewport when the safe area is inverted/too short (no overflow)', () => {
+    // safeTop below safeBottom (HUD and cart overlap) and short viewport
+    const inverted = layoutOrderTags([tag(1, 150, 150, 150, 42), tag(2, 160, 152, 150, 42)], vp(390, 200, 150, 60));
+    for (const p of inverted) {
+      expect(Number.isFinite(p.y)).toBe(true);
+      expect(p.y).toBeGreaterThanOrEqual(0);
+      expect(p.y + p.height).toBeLessThanOrEqual(200);
+    }
+    expect(rectsOverlap(
+      { x: inverted[0].x, y: inverted[0].y, width: inverted[0].width, height: inverted[0].height },
+      { x: inverted[1].x, y: inverted[1].y, width: inverted[1].width, height: inverted[1].height },
+    )).toBe(false);
+  });
+
+  it('shrinks below TAG_MIN_SCALE when the viewport cannot hold the minimum stack (stays on screen)', () => {
+    const placements = layoutOrderTags([tag(1, 200, 200, 150, 42), tag(2, 205, 202, 150, 42)], vp(390, 60, 55, 5));
+    expect(placements).toHaveLength(2);
+    for (const p of placements) {
+      expect(Number.isFinite(p.y)).toBe(true);
+      expect(p.y).toBeGreaterThanOrEqual(0);
+      expect(p.y + p.height).toBeLessThanOrEqual(60);
+      expect(p.scale).toBeLessThan(TAG_MIN_SCALE);
+      expect(p.scale).toBeGreaterThan(0);
+    }
+    expect(rectsOverlap(
+      { x: placements[0].x, y: placements[0].y, width: placements[0].width, height: placements[0].height },
+      { x: placements[1].x, y: placements[1].y, width: placements[1].width, height: placements[1].height },
+    )).toBe(false);
+  });
+
   it('is deterministic for the same inputs and handles an empty list', () => {
     const input = [tag(2, 300, 300), tag(1, 310, 305)];
     expect(layoutOrderTags(input, vp(844, 390))).toEqual(layoutOrderTags(input, vp(844, 390)));

@@ -65,6 +65,16 @@ export function findClip<T extends { name?: string }>(clips: readonly T[], name:
   );
 }
 
+/** Resolve all four contractual clips from a GLB's animation list (missing → null). */
+export function resolveClipPlan<T extends { name?: string }>(clips: readonly T[]): Record<CharacterClip, T | null> {
+  return {
+    idle: findClip(clips, 'idle'),
+    walk: findClip(clips, 'walk'),
+    order: findClip(clips, 'order'),
+    pay: findClip(clips, 'pay'),
+  };
+}
+
 export type CharacterPhase = 'walk_in' | 'order' | 'idle' | 'pay' | 'walk_out' | 'done';
 export type CharacterEvent = 'arrived' | 'orderDone' | 'served' | 'fled' | 'payDone' | 'exited';
 

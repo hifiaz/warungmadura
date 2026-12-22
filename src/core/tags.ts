@@ -60,6 +60,14 @@ export function layoutOrderTags(tags: TagAnchor[], viewport: TagViewport): TagPl
   const vh = Math.max(1, viewport.height);
   const safeTop = clamp(viewport.safeTop, 0, vh);
   const safeBottom = Math.max(clamp(viewport.safeBottom, 0, vh), safeTop);
+  // Degenerate safe area (HUD and cart overlap / viewport very short): fall
+  // back to the full viewport so tags stay on screen instead of overflowing.
+  let areaTop = safeTop;
+  let areaBottom = safeBottom;
+  if (areaBottom - areaTop < 40) {
+    areaTop = 0;
+    areaBottom = vh;
+  }
   const maxWidth = Math.max(40, vw - TAG_MARGIN * 2);
 
   interface Item {
@@ -96,7 +104,7 @@ export function layoutOrderTags(tags: TagAnchor[], viewport: TagViewport): TagPl
   const placed: Item[] = [];
   for (const it of order) {
     placeX(it);
-    let bottom = Math.min(it.tag.anchorY - TAG_GAP, safeBottom);
+    let bottom = Math.min(it.tag.anchorY - TAG_GAP, areaBottom);
     let top = bottom - it.height;
     for (let pass = 0; pass <= placed.length; pass++) {
       let moved = false;
@@ -121,25 +129,31 @@ export function layoutOrderTags(tags: TagAnchor[], viewport: TagViewport): TagPl
 
   // Stack ran under the HUD (pills/hint): shift the whole stack down together.
   const minTop = Math.min(...items.map((it) => it.y));
-  if (minTop < safeTop) {
-    const shift = safeTop - minTop;
+  if (minTop < areaTop) {
+    const shift = areaTop - minTop;
     for (const it of items) it.y += shift;
   }
 
   // Still too tall for the area between HUD and cart: shrink the stack to fit
   // (uniform scale around each tag centre, keeping the vertical order/gaps).
   const maxBottom = Math.max(...items.map((it) => it.y + it.height));
-  const avail = safeBottom - safeTop;
-  if (maxBottom > safeBottom && avail > 0) {
-    const f = Math.max(TAG_MIN_SCALE, Math.min(1, avail / Math.max(1, maxBottom - safeTop)));
+  const avail = areaBottom - areaTop;
+  if (maxBottom > areaBottom && avail > 0) {
+    // Fit the whole stack into the available area even when that needs a scale
+    // below TAG_MIN_SCALE (tags overflowed before on very short viewports).
+    const f = clamp(avail / Math.max(1, maxBottom - areaTop), 0.05, 1);
     for (const it of items) {
       const cx = it.x + it.width / 2;
       it.scale *= f;
       it.width *= f;
       it.height *= f;
-      it.y = safeTop + (it.y - safeTop) * f;
+      it.y = areaTop + (it.y - areaTop) * f;
       it.x = clamp(cx - it.width / 2, TAG_MARGIN, Math.max(TAG_MARGIN, vw - TAG_MARGIN - it.width));
     }
+  }
+  // Hard clamp inside the viewport (guards against rounding / zero-height items).
+  for (const it of items) {
+    it.y = clamp(it.y, areaTop, Math.max(areaTop, areaBottom - it.height));
   }
 
   return items.map((it) => ({

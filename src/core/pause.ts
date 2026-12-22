@@ -57,6 +57,6 @@ export function resetPauseConfirm(state: PauseState): void {
 
 /** Label for the pause-menu button (changes on the confirmation tap). */
 export function pauseActionLabel(state: PauseState, action: Exclude<PauseAction, 'resume'>): string {
-  if (state.pendingConfirm !== action) return action === 'restart' ? 'RESTART MATCH' : 'FORFEIT / KELUAR';
-  return action === 'restart' ? 'Yakin? Tap lagi untuk RESTART' : 'Yakin? Tap lagi untuk KELUAR';
+  if (state.pendingConfirm !== action) return action === 'restart' ? 'RESTART MATCH' : 'KELUAR KE MENU';
+  return action === 'restart' ? 'Yakin? Tap lagi untuk RESTART' : 'Yakin? Tap lagi untuk KELUAR KE MENU';
 }
